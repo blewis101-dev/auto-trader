@@ -1,4 +1,9 @@
-torch>=2.0.0
-transformers>=4.30.0
-chronos>=0.1.0
-numpy>=1.24.0
+chronos-forecasting>=2,<3
+torch>=2.2
+fastapi>=0.115
+pydantic>=2.7
+uvicorn>=0.30
+numpy>=1.24
+pandas>=2
+matplotlib>=3.8
+accelerate>=1

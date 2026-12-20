@@ -11,7 +11,7 @@ Run:
 """
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ConfigDict, PositiveFloat
 import pandas as pd
 import numpy as np
 import torch
@@ -48,8 +48,9 @@ async def load_model():
 
 
 class ForecastRequest(BaseModel):
-    prices: list[float]  # close price per candle (required)
-    token: Optional[str] = None
+    model_config = ConfigDict(allow_inf_nan=False)
+    prices: list[PositiveFloat] = Field(min_length=15, max_length=512)
+    token: Optional[str] = Field(default=None, max_length=64)
 
     # Past covariates — optional but improve accuracy significantly
     rsi_history: Optional[list[float]] = None  # RSI(8) aligned to prices
@@ -57,8 +58,8 @@ class ForecastRequest(BaseModel):
     volume_history: Optional[list[float]] = None  # volume per candle
     buy_pressure: Optional[list[float]] = None  # buy/sell ratio per candle
 
-    prediction_length: int = 3  # candles ahead  (3 * 5min = 15 min lookahead)
-    candle_minutes: int = 5  # used to generate synthetic timestamps
+    prediction_length: int = Field(default=3, ge=1, le=24)
+    candle_seconds: int = Field(default=60, ge=1, le=3600)
 
 
 class QuantileForecast(BaseModel):
@@ -83,7 +84,7 @@ class ForecastResponse(BaseModel):
 
 def _align(arr: Optional[list[float]], length: int) -> Optional[list[float]]:
     """Trim or front-pad a covariate array to match target length."""
-    if arr is None:
+    if not arr:
         return None
     if len(arr) >= length:
         return arr[-length:]
@@ -92,8 +93,8 @@ def _align(arr: Optional[list[float]], length: int) -> Optional[list[float]]:
 
 def _build_context_df(req: ForecastRequest):
     n = len(req.prices)
-    end = datetime.utcnow().replace(second=0, microsecond=0)
-    ts = pd.date_range(end=end, periods=n, freq=f"{req.candle_minutes}min")
+    end = datetime.utcnow().replace(microsecond=0)
+    ts = pd.date_range(end=end, periods=n, freq=f"{req.candle_seconds}s")
 
     df = pd.DataFrame(
         {
@@ -122,7 +123,7 @@ def _build_context_df(req: ForecastRequest):
 
 
 @app.post("/forecast", response_model=ForecastResponse)
-async def forecast(req: ForecastRequest):
+def forecast(req: ForecastRequest):
     if pipeline is None:
         raise HTTPException(503, "Model not loaded yet")
     if len(req.prices) < 15:
@@ -189,8 +190,8 @@ async def forecast(req: ForecastRequest):
         )
         summary = (
             f"Median {'+' if pct_change >= 0 else ''}{pct_change*100:.2f}% "
-            f"over {req.prediction_length}×{req.candle_minutes}min{cov_note}. "
-            f"Range ${forecasts[0].low:.8g}–${forecasts[-1].high:.8g}"
+            f"over {req.prediction_length}×{req.candle_seconds}s{cov_note}. "
+            f"Range {forecasts[-1].low:.8g}–{forecasts[-1].high:.8g}"
         )
 
         return ForecastResponse(
@@ -206,7 +207,7 @@ async def forecast(req: ForecastRequest):
 
     except Exception as e:
         logger.exception(f"Forecast error [{req.token}]: {e}")
-        raise HTTPException(500, str(e))
+        raise HTTPException(500, "Forecast failed") from e
 
 
 @app.get("/health")
@@ -219,4 +220,4 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="info")

@@ -1,4 +1,7 @@
 dist
+.paper/
+__pycache__/
+.venv/
 .wrangler
 .output
 .vercel

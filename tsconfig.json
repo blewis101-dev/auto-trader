@@ -1,24 +1,15 @@
 {
   "compilerOptions": {
-    "target": "ESNext",
+    "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "allowSyntheticDefaultImports": true,
-    "esModuleInterop": true,
+    "strict": true,
+    "isolatedModules": true,
+    "noEmit": true,
     "jsx": "preserve",
     "jsxImportSource": "solid-js",
-    "allowJs": true,
-    "noEmit": true,
-    "strict": true,
-    "types": [
-      "vinxi/types/client",
-      "node"
-    ],
-    "isolatedModules": true,
-    "paths": {
-      "~/*": [
-        "./src/*"
-      ]
-    }
-  }
+    "types": ["node", "vite/client"],
+    "skipLibCheck": true
+  },
+  "include": ["server", "src", "shared", "vite.config.ts"]
 }
