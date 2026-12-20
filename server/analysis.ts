@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Book, Forecast } from "../shared/model";
 import { interval } from "./engine";
 import { backfill } from "./candles";
+import { rsi8, reportSignal } from "../shared/indicators";
 
 export async function forecast(
   b: Book,
@@ -67,7 +68,11 @@ export async function forecast(
         .length(3),
     })
     .parse(await response.json());
+  const rsi = rsi8(prices).at(-1)!;
   return {
+    inputs: prices,
+    rsi,
+    signal: reportSignal(rsi, forecasts[2].median, last.value),
     ...forecasts[2],
     mint: token.mint,
     symbol: token.symbol,

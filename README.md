@@ -30,6 +30,10 @@ The server requests [Jupiter Swap v2 orders](https://developers.jup.ag/docs/api-
 
 ## Forecasts
 
+**Run Chronos-2** opens a chart for that specific forecast. Inspect prices with the pointer or arrow keys. The plot shows the input series, three predicted medians, a P10–P90 range, RSI(8), and subsequent observations as prices arrive. Reopen the latest 32 charts from Forecasts. Older records retain their summary. Records made before chart support have no saved input series.
+
+The chart reproduces the original report signal at the starting sample. Buy requires RSI below 30 and a final median more than 1% above the starting mark. Sell requires RSI above 70 and a median more than 1% below it. Other combinations display Wait. The label alone never submits an order. **Start bot** enables automated paper entries and exits using the configured strategy described below. A manual forecast can inform an active Chronos strategy.
+
 New automatic entries require current organic or trending membership. Pinned tokens and open positions outside the rankings remain visible for research and exit management. For SOL pool history, GeckoTerminal can carry the last close across a minute with no swaps. Orbit stops the lookback after two consecutive empty bars.
 
 In a separate terminal with a Python 3.11 virtual environment active, run:

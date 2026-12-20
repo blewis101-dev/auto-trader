@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import sirv from "sirv";
 import { command, type Book, type Mode, type Snapshot } from "../shared/model";
-import { fill, interval, openBook, record, tick } from "./engine";
+import { fill, interval, openBook, record, tick, observe } from "./engine";
 import { forecast, review } from "./analysis";
 import { watch } from "./market";
 
@@ -74,22 +74,23 @@ async function predict(b: Book, mint?: string) {
       return;
     }
     const history = latest.history[f.mint] ?? [];
-    const idx = history.findIndex((p) => p.time === f.time);
-    if (idx < 0) {
+    if (!observe(f, history)) {
       if (mint) throw Error("Market history changed. Select the token again.");
       return;
     }
-    f.actual = history[idx + 3]?.value;
+    const forecasts = [
+      f,
+      ...latest.forecasts.filter((o) => o.time !== f.time || o.mint !== f.mint),
+    ].slice(0, 1000);
+    // Bound the input arrays included in each live dashboard snapshot.
+    if (forecasts[32]?.inputs)
+      forecasts[32] = { ...forecasts[32], inputs: undefined };
     update({
       ...latest,
       model: "Chronos-2 online",
-      forecasts: [
-        f,
-        ...latest.forecasts.filter(
-          (o) => o.time !== f.time || o.mint !== f.mint,
-        ),
-      ].slice(0, 1000),
+      forecasts,
     });
+    return f;
   } finally {
     forecasting = undefined;
     if (mint) publish();
@@ -99,6 +100,7 @@ let due = 0;
 async function refresh() {
   if (busy || Date.now() < due) return;
   busy = true;
+  const initialReports = current().forecasts;
   const b = structuredClone(current());
   publish();
   due = Date.now() + interval(b.mode);
@@ -118,12 +120,12 @@ async function refresh() {
     }
     b.model = current().model;
     // Inference may finish during discovery. Preserve resolved outcomes from this tick.
-    const late = current().forecasts[0];
-    if (
-      late &&
-      !b.forecasts.some((f) => f.mint === late.mint && f.time === late.time)
-    )
-      b.forecasts.unshift(late);
+    const reports = current().forecasts;
+    if (reports !== initialReports) {
+      b.forecasts = structuredClone(reports);
+      for (const f of b.forecasts)
+        if (f.actual === undefined) observe(f, b.history[f.mint] ?? []);
+    }
     b.review = current().review;
     update(b);
     void predict(b).catch(console.error);
@@ -242,7 +244,13 @@ const server = createServer(async (req, res) => {
     return;
   }
   try {
-    await act(req);
+    const report = await act(req);
+    if (report) {
+      res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify(report));
+      return;
+    }
     res.writeHead(204).end();
   } catch (e) {
     res

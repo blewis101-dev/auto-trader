@@ -6,6 +6,8 @@ import {
   type Book,
   type Mode,
   type Token,
+  type Forecast,
+  type Point,
 } from "../shared/model";
 import { discover, sandbox, quote } from "./market";
 
@@ -173,6 +175,14 @@ async function automate(b: Book) {
 }
 
 export const interval = (mode: Mode) => (mode === "market" ? 60000 : 5000);
+// Compare only samples in the same continuous window as this forecast.
+export function observe(f: Forecast, points: Point[]) {
+  const origin = points.findIndex((p) => p.time === f.time);
+  if (origin < 0) return false;
+  f.observed = points.slice(origin + 1, origin + 4).map((p) => p.value);
+  f.actual = f.observed[2];
+  return true;
+}
 export async function tick(b: Book) {
   const latest = b.mode === "market" ? await discover(b) : sandbox(b.tick + 1);
   const now = Date.now();
@@ -198,11 +208,16 @@ export async function tick(b: Book) {
         now - last.time > interval(b.mode) * 0.5
           ? previous
           : [];
+      const points = [...history.slice(-119), { time: now, value: t.price }];
       for (const f of b.forecasts) {
-        if (f.mint === t.mint && f.time === history.at(-3)?.time)
-          f.actual = t.price;
+        if (
+          f.mint === t.mint &&
+          f.actual === undefined &&
+          f.time >= (points.at(-4) ?? points[0]).time
+        )
+          observe(f, points);
       }
-      return [t.mint, [...history.slice(-119), { time: now, value: t.price }]];
+      return [t.mint, points];
     }),
   );
   b.updated = now;

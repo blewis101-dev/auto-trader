@@ -7,7 +7,8 @@ import {
   onCleanup,
   onMount,
 } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
+import { createStore, reconcile, unwrap } from "solid-js/store";
+import { ForecastChart } from "./ForecastChart";
 import {
   Orbit,
   Play,
@@ -28,6 +29,7 @@ import {
   type Snapshot,
   type Command,
   type Mode,
+  type Forecast,
 } from "../shared/model";
 import { Line, Coin, num, price, delta, usd, tone, clock } from "./visuals";
 import { Settings } from "./settings";
@@ -38,6 +40,8 @@ function App() {
   const [online, connect] = createSignal(false);
   const [error, warn] = createSignal("");
   const [waiting, wait] = createSignal(false);
+  const [chart, setChart] = createSignal<Forecast>();
+  const openChart = (f: Forecast) => setChart(structuredClone(unwrap(f)));
   onMount(() => {
     const stream = new EventSource("/api/events");
     stream.onmessage = (e) => {
@@ -58,6 +62,11 @@ function App() {
         body: JSON.stringify({ ...c, account: state.book?.mode }),
       });
       if (!response.ok) throw Error(await response.text());
+      if (c.type === "forecast") {
+        if (response.status === 204)
+          throw Error("Forecast unavailable. Please retry.");
+        openChart(await response.json());
+      }
       return true;
     } catch (e) {
       warn(e instanceof Error ? e.message : "Connection unavailable");
@@ -74,6 +83,7 @@ function App() {
       }
     >
       <Dashboard
+        openChart={openChart}
         state={state as Snapshot}
         send={send}
         online={online()}
@@ -81,12 +91,22 @@ function App() {
         error={error()}
         clear={() => warn("")}
       />
+      <Show when={chart()} keyed>
+        {(report) => (
+          <ForecastChart
+            report={report}
+            book={state.book!}
+            close={() => setChart(undefined)}
+          />
+        )}
+      </Show>
     </Show>
   );
 }
 
 const pages = ["Discovery", "Positions", "Trade history", "Forecasts"];
 function Dashboard(props: {
+  openChart: (f: Forecast) => void;
   state: Snapshot;
   send: (c: Command) => Promise<boolean>;
   online: boolean;
@@ -246,6 +266,7 @@ function Dashboard(props: {
             </span>
             <button
               class={b().auto ? "pause" : "primary"}
+              title={b().auto ? "Pause automatic paper entries and exits" : "Enable automatic paper entries and exits on each refresh"}
               disabled={disabled()}
               onClick={() => props.send({ type: "auto", enabled: !b().auto })}
             >
@@ -510,7 +531,35 @@ function Dashboard(props: {
                         <For each={b().forecasts.slice(0, 200)}>
                           {(f) => (
                             <tr title={f.mint}>
-                              <td>{f.symbol}</td>
+                              <td>
+                                <Show
+                                  when={f.inputs?.length && f.steps?.length}
+                                  fallback={f.symbol}
+                                >
+                                  <button
+                                    class="plain"
+                                    aria-label={"View " + f.symbol + " chart"}
+                                    onClick={() => props.openChart(f)}
+                                  >
+                                    <Activity size={15} />
+                                    {f.symbol}
+                                  </button>
+                                </Show>
+                                <Show when={f.signal}>
+                                  {" "}
+                                  <small
+                                    class={
+                                      f.signal === "Buy"
+                                        ? "up"
+                                        : f.signal === "Sell"
+                                          ? "down"
+                                          : ""
+                                    }
+                                  >
+                                    {f.signal}
+                                  </small>
+                                </Show>
+                              </td>
                               <td>{price(f.start)}</td>
                               <td>{price(f.median)}</td>
                               <td>{f.actual ? price(f.actual) : "—"}</td>
@@ -600,6 +649,7 @@ function Dashboard(props: {
                   </header>
                   <button
                     class="wide trigger"
+                    title="Generate a single forecast and open its chart"
                     disabled={
                       disabled() ||
                       !!props.state.forecasting ||
@@ -664,6 +714,14 @@ function Dashboard(props: {
                             )}
                           </For>
                         </div>
+                        <Show when={f().inputs?.length && f().steps?.length}>
+                          <button
+                            class="fc-link"
+                            onClick={() => props.openChart(f())}
+                          >
+                            View chart · {f().signal}
+                          </button>
+                        </Show>
                       </div>
                     )}
                   </Show>

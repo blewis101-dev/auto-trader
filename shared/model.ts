@@ -68,6 +68,10 @@ export interface Point {
   value: number;
 }
 export interface Forecast {
+  inputs?: number[];
+  observed?: number[];
+  rsi?: number;
+  signal?: "Buy" | "Sell" | "Wait";
   source?: "pool" | "samples";
   count?: number;
   steps?: { low: number; median: number; high: number }[];
