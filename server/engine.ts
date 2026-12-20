@@ -108,6 +108,7 @@ export async function fill(
 }
 
 function signal(b: Book, t: Token) {
+  if (b.mode === "market" && !t.discovery?.length) return false;
   if (
     t.flags.length ||
     stale(t, Date.now()) ||
@@ -181,17 +182,22 @@ export async function tick(b: Book) {
     ...b.tokens
       .filter(
         (t) =>
-          b.positions.some((p) => p.mint === t.mint) &&
+          (b.positions.some((p) => p.mint === t.mint) ||
+            b.watched?.includes(t.mint)) &&
           !latest.some((n) => n.mint === t.mint),
       )
-      .map((t) => ({ ...t, seen: 0 })),
+      .map((t) => ({ ...t, seen: 0, flags: ["Price unavailable"] })),
   ];
   b.history = Object.fromEntries(
     latest.map((t) => {
       const previous = b.history[t.mint] ?? [];
       const last = previous.at(-1);
       const history =
-        last && now - last.time < interval(b.mode) * 1.5 ? previous : [];
+        last &&
+        now - last.time < interval(b.mode) * 1.5 &&
+        now - last.time > interval(b.mode) * 0.5
+          ? previous
+          : [];
       for (const f of b.forecasts) {
         if (f.mint === t.mint && f.time === history.at(-3)?.time)
           f.actual = t.price;

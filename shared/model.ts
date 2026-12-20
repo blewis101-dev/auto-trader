@@ -20,10 +20,14 @@ export const command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("buy"), mint }),
   z.object({ type: z.literal("sell"), mint }),
   z.object({ type: z.literal("review"), mint }),
+  z.object({ type: z.literal("watch"), mint }),
+  z.object({ type: z.literal("unwatch"), mint }),
+  z.object({ type: z.literal("forecast"), mint }),
   z.object({ type: z.literal("reset"), sol: z.number().min(0.01).max(10000) }),
 ]);
 export type Command = z.infer<typeof command>;
 export interface Token {
+  discovery?: string[];
   mint: string;
   symbol: string;
   name: string;
@@ -64,6 +68,9 @@ export interface Point {
   value: number;
 }
 export interface Forecast {
+  source?: "pool" | "samples";
+  count?: number;
+  steps?: { low: number; median: number; high: number }[];
   mint: string;
   symbol: string;
   time: number;
@@ -74,6 +81,7 @@ export interface Forecast {
   actual?: number;
 }
 export interface Book {
+  watched?: string[];
   mode: Mode;
   initial: number;
   cash: number;
@@ -104,7 +112,7 @@ export const value = (b: Book) =>
 export const stale = (t: Token, now: number) => now - t.seen > 90000;
 export type Snapshot = {
   book: Book;
-  marketReady: boolean;
+  forecasting?: string;
   agentReady: boolean;
   busy: boolean;
 };

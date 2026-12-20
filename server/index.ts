@@ -10,6 +10,7 @@ import sirv from "sirv";
 import { command, type Book, type Mode, type Snapshot } from "../shared/model";
 import { fill, interval, openBook, record, tick } from "./engine";
 import { forecast, review } from "./analysis";
+import { watch } from "./market";
 
 const port = Number(process.env.PORT || 4173);
 const file = ".paper/accounts.json";
@@ -23,16 +24,17 @@ let state: State = existsSync(file)
       market: openBook("market"),
     };
 for (const b of [state.market, state.sandbox]) b.auto = false;
+if (process.argv.includes("--mainnet")) state.active = "market";
 const current = () => state[state.active];
 let busy = false,
-  forecasting = false,
+  forecasting: string | undefined,
   reviewing = false,
   lastReview = 0;
 const clients = new Set<(s: string) => void>();
 function snapshot(): Snapshot {
   return {
     book: current(),
-    marketReady: !!process.env.JUPITER_API_KEY,
+    forecasting,
     agentReady: !!process.env.OPENAI_API_KEY,
     busy,
   };
@@ -50,24 +52,47 @@ function commit(next: State) {
 function update(b: Book) {
   commit({ ...state, [b.mode]: b });
 }
-async function predict(b: Book) {
-  if (forecasting) return;
-  forecasting = true;
+async function predict(b: Book, mint?: string) {
+  if (forecasting) {
+    if (mint) throw Error("Another forecast is running. Retry shortly.");
+    return;
+  }
+  forecasting = mint ?? "auto";
+  if (mint) publish();
   try {
-    const f = await forecast(b).catch(() => null);
+    const f = await forecast(b, mint).catch((e) => {
+      if (mint) throw e;
+      return null;
+    });
     const latest = state[b.mode];
-    if (latest.updated !== b.updated) return;
+    if (!f) {
+      if (latest.updated === b.updated)
+        update({
+          ...latest,
+          model: f === null ? "Chronos offline" : "Waiting for 15 samples",
+        });
+      return;
+    }
+    const history = latest.history[f.mint] ?? [];
+    const idx = history.findIndex((p) => p.time === f.time);
+    if (idx < 0) {
+      if (mint) throw Error("Market history changed. Select the token again.");
+      return;
+    }
+    f.actual = history[idx + 3]?.value;
     update({
       ...latest,
-      model: f
-        ? "Chronos-2 online"
-        : f === null
-          ? "Chronos offline"
-          : "Waiting for 15 samples",
-      forecasts: f ? [f, ...latest.forecasts].slice(0, 1000) : latest.forecasts,
+      model: "Chronos-2 online",
+      forecasts: [
+        f,
+        ...latest.forecasts.filter(
+          (o) => o.time !== f.time || o.mint !== f.mint,
+        ),
+      ].slice(0, 1000),
     });
   } finally {
-    forecasting = false;
+    forecasting = undefined;
+    if (mint) publish();
   }
 }
 let due = 0;
@@ -75,6 +100,7 @@ async function refresh() {
   if (busy || Date.now() < due) return;
   busy = true;
   const b = structuredClone(current());
+  publish();
   due = Date.now() + interval(b.mode);
   try {
     try {
@@ -83,7 +109,8 @@ async function refresh() {
       update({
         ...current(),
         message:
-          e instanceof Error && /^(Jupiter HTTP|Set JUPITER)/.test(e.message)
+          e instanceof Error &&
+          /^(Jupiter HTTP|Missing SOL|No priced assets)/.test(e.message)
             ? e.message
             : "Market data unavailable. Orders paused until refresh.",
       });
@@ -92,7 +119,10 @@ async function refresh() {
     b.model = current().model;
     // Inference may finish during discovery. Preserve resolved outcomes from this tick.
     const late = current().forecasts[0];
-    if (late && late.time > (b.forecasts[0]?.time ?? 0))
+    if (
+      late &&
+      !b.forecasts.some((f) => f.mint === late.mint && f.time === late.time)
+    )
       b.forecasts.unshift(late);
     b.review = current().review;
     update(b);
@@ -112,6 +142,7 @@ async function act(req: IncomingMessage) {
   if (payload.account !== state.active)
     throw Error("Account changed. Refresh first.");
   const c = command.parse(payload);
+  if (c.type === "forecast") return predict(current(), c.mint);
   if (c.type === "review") {
     if (reviewing || Date.now() - lastReview < 30000)
       throw Error("Wait 30 seconds between reviews");
@@ -135,12 +166,16 @@ async function act(req: IncomingMessage) {
     const b = structuredClone(current());
     switch (c.type) {
       case "select":
-        if (c.mode === "market" && !process.env.JUPITER_API_KEY)
-          throw Error("Set JUPITER_API_KEY first");
         b.auto = false;
         commit({ ...state, [b.mode]: b, active: c.mode });
         due = 0;
         return;
+      case "watch":
+        await watch(b, c.mint);
+        break;
+      case "unwatch":
+        b.watched = b.watched?.filter((m) => m !== c.mint);
+        break;
       case "reset":
         update(openBook(b.mode, c.sol));
         due = 0;

@@ -1,8 +1,9 @@
 import { address, createSolanaRpc, isAddress } from "@solana/kit";
 import { z } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 import { SOL, type Book, type Token } from "../shared/model";
 
-const wrapped = address("So11111111111111111111111111111111111111112");
+export const wrapped = address("So11111111111111111111111111111111111111112");
 const rpc = createSolanaRpc(
   process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com",
 );
@@ -24,11 +25,14 @@ const asset = z.object({
     })
     .nullish(),
 });
+let nextRequest = 0;
 async function jupiter(path: string) {
   const key = process.env.JUPITER_API_KEY;
-  if (!key) throw Error("Set JUPITER_API_KEY in .env and restart.");
+  const slot = Math.max(Date.now(), nextRequest);
+  nextRequest = slot + (key ? 1050 : 2100);
+  await delay(Math.max(0, slot - Date.now()));
   const res = await fetch("https://api.jup.ag/" + path, {
-    headers: { "x-api-key": key },
+    headers: key ? { "x-api-key": key } : {},
     signal: AbortSignal.timeout(6500),
   });
   if (!res.ok) throw Error("Jupiter HTTP " + res.status);
@@ -64,12 +68,20 @@ function screen(tokens: Token[]) {
   return tokens;
 }
 
-export async function discover(b: Book) {
-  const known = [wrapped, ...b.positions.map((p) => address(p.mint))];
+export async function discover(b: Book, single?: string) {
+  const known = single
+    ? [wrapped, address(single)]
+    : [
+        ...new Set([
+          wrapped,
+          ...b.positions.map((p) => address(p.mint)),
+          ...(b.watched ?? []).map((m) => address(m)),
+        ]),
+      ];
   const [held, organic, trending] = await Promise.all([
     list("search?query=" + known.join(",")),
-    list("toporganicscore/5m?limit=30"),
-    list("toptrending/5m?limit=30"),
+    single ? [] : list("toporganicscore/5m?limit=30").catch(() => []),
+    single ? [] : list("toptrending/5m?limit=30").catch(() => []),
   ]);
   const sol = held.find((a) => a.id === wrapped)?.usdPrice;
   if (!sol) throw Error("Missing SOL price");
@@ -77,18 +89,21 @@ export async function discover(b: Book) {
     ...new Map(
       [...organic, ...trending, ...held].map((r) => [r.id, r]),
     ).values(),
-  ].filter((r) => r.id !== wrapped);
+  ].filter((r) => r.id !== wrapped && (!single || r.id === single));
+  if (single && !rows.length)
+    throw Error("No Jupiter price for this exact mainnet mint.");
   if (!rows.length) throw Error("No priced assets returned");
   const accounts = await rpc
     .getMultipleAccounts(
       rows.map((r) => address(r.id)),
       { encoding: "jsonParsed", commitment: "confirmed" },
     )
-    .send({ abortSignal: AbortSignal.timeout(8000) });
-  b.slot = Number(accounts.context.slot);
+    .send({ abortSignal: AbortSignal.timeout(8000) })
+    .catch(() => null);
+  b.slot = accounts ? Number(accounts.context.slot) : undefined;
   const tokens = rows.map((r, i) => {
     const flags: string[] = [];
-    const data = accounts.value[i]?.data;
+    const data = accounts?.value[i]?.data;
     const parsed = z
       .object({
         program: z.enum(["spl-token", "spl-token-2022"]),
@@ -113,6 +128,10 @@ export async function discover(b: Book) {
       flags.push("High or unknown concentration");
     return {
       mint: r.id,
+      discovery: [
+        ...(organic.some((o) => o.id === r.id) ? ["Organic"] : []),
+        ...(trending.some((o) => o.id === r.id) ? ["Trending"] : []),
+      ],
       symbol: r.symbol.slice(0, 24),
       name: r.name.slice(0, 80),
       decimals: r.decimals,
@@ -127,6 +146,30 @@ export async function discover(b: Book) {
     };
   });
   return screen(tokens).sort((a, b) => b.organic - a.organic);
+}
+
+export async function watch(b: Book, mint: string) {
+  if (b.mode !== "market" || !isAddress(mint) || mint === wrapped)
+    throw Error("Enter a Solana mainnet token mint other than wrapped SOL.");
+  const watched = (b.watched ??= []);
+  if (watched.includes(mint)) return;
+  if (watched.length >= 20)
+    throw Error("Unpin a token first. The limit is 20.");
+  if (
+    !b.tokens.some(
+      (t) => t.mint === mint && !t.flags.includes("Price unavailable"),
+    )
+  ) {
+    const [token] = await discover(b, mint);
+    b.tokens = [token, ...b.tokens.filter((t) => t.mint !== mint)];
+    // Re-evaluate collisions against the existing scan, preserving audit warnings.
+    for (const t of b.tokens)
+      t.flags = t.flags.filter((s) => !s.startsWith("Shared identity"));
+    screen(b.tokens);
+    for (const t of b.tokens) t.flags = [...new Set(t.flags)];
+    b.history[mint] = [{ time: token.seen, value: token.price }];
+  }
+  watched.unshift(mint);
 }
 
 export async function quote(t: Token, buy: boolean, amount: string, b: Book) {

@@ -1,26 +1,63 @@
 import { z } from "zod";
 import type { Book, Forecast } from "../shared/model";
 import { interval } from "./engine";
+import { backfill } from "./candles";
 
-export async function forecast(b: Book): Promise<Forecast | undefined> {
-  const token = b.tokens.find(
-    (t) => !t.flags.length && (b.history[t.mint]?.length ?? 0) >= 15,
+export async function forecast(
+  b: Book,
+  mint?: string,
+): Promise<Forecast | undefined> {
+  const token = b.tokens.find((t) =>
+    mint
+      ? t.mint === mint
+      : !t.flags.length &&
+        (b.mode === "sandbox" || t.discovery?.length) &&
+        (b.history[t.mint]?.length ?? 0) >= 15,
   );
-  if (!token) return;
-  const prices = b.history[token.mint].map((p) => p.value);
+  if (!token) {
+    if (mint) throw Error("Select a current token.");
+    return;
+  }
+  const samples = b.history[token.mint] ?? [];
+  const last = samples.at(-1);
+  if (!last || Date.now() - last.time > interval(b.mode) * 1.5)
+    throw Error("Waiting for a fresh market price.");
+  let prices = samples.map((p) => p.value);
+  if (mint && b.mode === "market" && prices.length < 15) {
+    prices = await backfill(token, samples).catch((e) => {
+      const reason =
+        e instanceof Error && e.constructor === Error
+          ? e.message
+          : "Candle history unavailable.";
+      throw Error(
+        reason +
+          " Pin this token and retry at 15 live samples (" +
+          samples.length +
+          "/15).",
+      );
+    });
+  }
+  if (prices.length < 15)
+    throw Error(
+      "Chronos needs 15 consecutive samples. Available: " + prices.length + ".",
+    );
   const url = process.env.CHRONOS_SERVICE_URL || "http://127.0.0.1:8000";
   const response = await fetch(url + "/forecast", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(45000),
     body: JSON.stringify({
       prices,
       token: token.mint,
       prediction_length: 3,
       candle_seconds: interval(b.mode) / 1000,
     }),
+  }).catch(() => {
+    throw Error(
+      "Chronos unavailable. Start python/server.py or check CHRONOS_SERVICE_URL.",
+    );
   });
-  if (!response.ok) throw Error("Forecast unavailable");
+  if (!response.ok) throw Error("Chronos returned HTTP " + response.status);
   const { forecasts } = z
     .object({
       forecasts: z
@@ -34,8 +71,11 @@ export async function forecast(b: Book): Promise<Forecast | undefined> {
     ...forecasts[2],
     mint: token.mint,
     symbol: token.symbol,
-    time: b.updated,
-    start: token.price,
+    time: last.time,
+    start: last.value,
+    source: prices.length > samples.length ? "pool" : "samples",
+    count: prices.length,
+    steps: forecasts,
   };
 }
 

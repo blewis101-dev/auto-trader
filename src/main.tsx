@@ -97,6 +97,24 @@ function Dashboard(props: {
   const b = () => props.state.book;
   const [tab, go] = createSignal(0);
   const [selected, select] = createSignal("");
+  const [mintInput, setMintInput] = createSignal("");
+  const [pinning, setPinning] = createSignal(false);
+  const pinned = (mint: string) => b().watched?.includes(mint) ?? false;
+  const pin = async (mint: string) => {
+    if (!mint || props.pending) return;
+    setPinning(true);
+    try {
+      if (await props.send({ type: "watch", mint })) {
+        search("");
+        filter(false);
+        select(mint);
+        setMintInput("");
+        go(0);
+      }
+    } finally {
+      setPinning(false);
+    }
+  };
   const [settings, configure] = createSignal(false);
   const [query, search] = createSignal("");
   const [eligible, filter] = createSignal(false);
@@ -106,13 +124,15 @@ function Dashboard(props: {
   const disabled = () => props.pending || !props.online;
   const market = () => b().mode === "market";
   const tokens = createMemo(() =>
-    b().tokens.filter(
-      (t) =>
-        (!eligible() || !t.flags.length) &&
-        [t.name, t.symbol, t.mint].some((s) =>
-          s.toLowerCase().includes(query().toLowerCase()),
-        ),
-    ),
+    b()
+      .tokens.filter(
+        (t) =>
+          (!eligible() || !t.flags.length) &&
+          [t.name, t.symbol, t.mint].some((s) =>
+            s.toLowerCase().includes(query().toLowerCase()),
+          ),
+      )
+      .sort((a, c) => Number(pinned(c.mint)) - Number(pinned(a.mint))),
   );
   const asset = createMemo(
     () => b().tokens.find((t) => t.mint === selected()) ?? tokens()[0],
@@ -193,10 +213,7 @@ function Dashboard(props: {
               disabled={disabled()}
             >
               <option value="sandbox">Synthetic market</option>
-              <option value="market" disabled={!props.state.marketReady}>
-                Solana mainnet
-                {!props.state.marketReady ? " · key required" : ""}
-              </option>
+              <option value="market">Solana mainnet</option>
             </select>
             <button aria-label="Trading rules" onClick={() => configure(true)}>
               <SlidersHorizontal size={17} />
@@ -210,7 +227,12 @@ function Dashboard(props: {
             <h1>Trading desk</h1>
             <p>
               {market()
-                ? "Jupiter quotes · confirmed slot " + (b().slot ?? "pending")
+                ? "Jupiter · " +
+                  (b().slot
+                    ? "confirmed slot " + b().slot
+                    : b().updated
+                      ? "RPC unverified"
+                      : "loading mainnet…")
                 : "Synthetic prices · 5s steps"}{" "}
               ·{" "}
               {b().updated
@@ -305,6 +327,31 @@ function Dashboard(props: {
               </For>
             </nav>
             <Show when={tab() === 0}>
+              <Show when={market()}>
+                <form
+                  class="watch"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void pin(mintInput().trim());
+                  }}
+                >
+                  <input
+                    aria-label="Solana mint address"
+                    placeholder="Paste a mainnet mint address"
+                    spellcheck={false}
+                    maxLength={64}
+                    value={mintInput()}
+                    onInput={(e) => setMintInput(e.currentTarget.value)}
+                  />
+                  <button
+                    disabled={
+                      disabled() || props.state.busy || !mintInput().trim()
+                    }
+                  >
+                    {pinning() ? "Loading…" : "Load & pin"}
+                  </button>
+                </form>
+              </Show>
               <div class="filters">
                 <label>
                   <Search size={16} />
@@ -382,6 +429,9 @@ function Dashboard(props: {
                                 <button class="plain">
                                   <Coin symbol={t.symbol} />
                                   {t.symbol}
+                                  {pinned(t.mint) && (
+                                    <small class="pass">Pinned</small>
+                                  )}
                                 </button>
                               </td>
                               <td>{price(t.price)}</td>
@@ -515,6 +565,26 @@ function Dashboard(props: {
                     )}
                   </header>
                   <p class="mint">{token().mint}</p>
+                  <Show when={market()}>
+                    <p>
+                      {token().discovery?.join(" · ") ||
+                        "Outside rankings · manual entries only"}
+                    </p>
+                  </Show>
+                  <Show when={market()}>
+                    <button
+                      class="pin"
+                      disabled={disabled() || props.state.busy}
+                      onClick={() =>
+                        pinned(token().mint)
+                          ? props.send({ type: "unwatch", mint: token().mint })
+                          : pin(token().mint)
+                      }
+                    >
+                      {pinned(token().mint) ? "Unpin" : "Pin to discovery"} ·{" "}
+                      {b().watched?.length ?? 0}/20
+                    </button>
+                  </Show>
                   <div class="quote">
                     {price(token().price)} <span>SOL</span>
                   </div>
@@ -528,6 +598,26 @@ function Dashboard(props: {
                   <header>
                     Chronos-2 <b>{market() ? "3 min" : "15 sec"}</b>
                   </header>
+                  <button
+                    class="wide trigger"
+                    disabled={
+                      disabled() ||
+                      !!props.state.forecasting ||
+                      stale(token(), now())
+                    }
+                    onClick={() =>
+                      props.send({ type: "forecast", mint: token().mint })
+                    }
+                  >
+                    <Activity size={16} />
+                    {props.state.forecasting ? "Forecasting…" : "Run Chronos-2"}
+                  </button>
+                  <p>
+                    {b().history[token().mint]?.length ?? 0} local samples
+                    {market() && (b().history[token().mint]?.length ?? 0) < 15
+                      ? " · Will request SOL pool history"
+                      : ""}
+                  </p>
                   <Show
                     when={forecast()}
                     fallback={
@@ -539,11 +629,42 @@ function Dashboard(props: {
                     }
                   >
                     {(f) => (
-                      <p>
-                        Median {price(f().median)} · {clock(f().time)}
-                        <br />
-                        10–90% range {price(f().low)} – {price(f().high)}
-                      </p>
+                      <div class="prediction">
+                        <header>
+                          {clock(f().time)}
+                          <strong class={tone(f().median - f().start)}>
+                            {delta((f().median / f().start - 1) * 100)}%
+                          </strong>
+                        </header>
+                        <p>
+                          {f().count}{" "}
+                          {f().source === "pool"
+                            ? "samples including SOL pool history"
+                            : "local samples"}{" "}
+                          · SOL
+                        </p>
+                        <div class="steps">
+                          <span>Step</span>
+                          <span>P10</span>
+                          <span>Median</span>
+                          <span>P90</span>
+                          <For each={f().steps ?? [f()]}>
+                            {(step, i) => (
+                              <>
+                                <span>
+                                  +
+                                  {(f().steps ? i() + 1 : 3) *
+                                    (market() ? 1 : 5)}
+                                  {market() ? "m" : "s"}
+                                </span>
+                                <span>{step.low.toPrecision(4)}</span>
+                                <b>{step.median.toPrecision(4)}</b>
+                                <span>{step.high.toPrecision(4)}</span>
+                              </>
+                            )}
+                          </For>
+                        </div>
+                      </div>
                     )}
                   </Show>
                   <For each={token().flags}>

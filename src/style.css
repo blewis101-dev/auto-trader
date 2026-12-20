@@ -1,3 +1,45 @@
+.watch {
+  display: flex;
+  gap: 8px;
+  padding: 16px 18px 0;
+}
+.watch input {
+  flex: 1;
+  background: #0e141d;
+}
+.trigger,
+.pin,
+.watch button {
+  background: #16342f;
+  color: var(--mint);
+  border-color: #275147;
+}
+.pin {
+  margin: 10px 0;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.prediction {
+  margin: 12px -10px;
+  background: #10161f;
+  padding: 8px;
+  border-radius: 10px;
+  overflow: auto;
+}
+.prediction p {
+  font-size: 12px;
+  margin: 0;
+}
+.steps {
+  display: grid;
+  grid-template-columns: auto repeat(3, 1fr);
+  gap: 8px;
+  text-align: right;
+  font-size: 11px;
+  min-width: 228px;
+  margin-top: 12px;
+  color: var(--muted);
+}
 :root {
   color-scheme: dark;
   --bg: #0c1017;
