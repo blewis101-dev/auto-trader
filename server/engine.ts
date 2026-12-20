@@ -1,5 +1,7 @@
 import {
-  mark,
+  settings,
+  type Decision,
+  type Frame,
   SOL,
   stale,
   value,
@@ -9,7 +11,7 @@ import {
   type Forecast,
   type Point,
 } from "../shared/model";
-import { discover, sandbox, quote } from "./market";
+import { quote, sandbox } from "./market";
 
 export function openBook(mode: Mode, initial = 10): Book {
   return {
@@ -17,7 +19,8 @@ export function openBook(mode: Mode, initial = 10): Book {
     initial,
     cash: Math.round(initial * SOL),
     auto: false,
-    rules: {
+    session: crypto.randomUUID(),
+    rules: settings.parse({
       size: 0.5,
       maxPositions: 4,
       stop: 6,
@@ -26,7 +29,7 @@ export function openBook(mode: Mode, initial = 10): Book {
       slippageBps: 40,
       feeLamports: 10000,
       strategy: "Momentum",
-    },
+    }),
     tokens: mode === "sandbox" ? sandbox(0) : [],
     positions: [],
     fills: [],
@@ -45,183 +48,236 @@ export function record(b: Book) {
   b.equity = b.equity.slice(-10000);
 }
 
+import { setTimeout as delay } from "node:timers/promises";
+import { classify } from "./lifecycle";
+import {
+  budget,
+  settle,
+  controls,
+  qualify,
+  exitSignal,
+  sellUnits,
+  advance,
+  fails,
+} from "./strategy";
+export const interval = (mode: Mode) => (mode === "market" ? 60000 : 5000);
+export function note(
+  b: Book,
+  kind: Decision["kind"],
+  reason: string,
+  t?: Token,
+) {
+  const entry = {
+    time: Date.now(),
+    symbol: t?.symbol ?? "Orbit",
+    mint: t?.mint ?? "",
+    reason,
+    strategy: b.rules.strategy,
+    kind,
+  };
+  b.log = [entry, ...(b.log ?? [])].slice(0, 250);
+}
+export function observe(f: Forecast, points: Point[]) {
+  const i = points.findIndex((p) => p.time === f.time);
+  if (i < 0) return false;
+  f.observed = points.slice(i + 1, i + 4).map((p) => p.value);
+  f.actual = f.observed[2];
+  for (const step of f.outlook ?? [])
+    step.actual = points[i + step.horizon]?.value;
+  return true;
+}
 export async function fill(
   b: Book,
   mint: string,
   buy: boolean,
   reason: string,
+  feeEstimate = 0,
+  cancelled = () => false,
 ) {
-  const t = b.tokens.find((t) => t.mint === mint);
-  const p = b.positions.find((p) => p.mint === mint);
+  const t = b.tokens.find((t) => t.mint === mint),
+    p = b.positions.find((p) => p.mint === mint);
   if (!t || (!buy && !p)) throw Error("Asset or position unavailable");
-  const rules = b.rules,
-    fee = rules.feeLamports,
-    size = Math.round(rules.size * SOL);
+  const r = b.rules,
+    fee = Math.max(feeEstimate, r.feeLamports);
+  const v = value(b);
   if (buy) {
     if (stale(t, Date.now()) || t.flags.length)
-      throw Error("Stale or screened asset");
-    if (p || b.positions.length >= rules.maxPositions)
-      throw Error("Already held or position limit reached");
-    if (size + fee > b.cash) throw Error("Insufficient paper balance");
+      throw Error("Screened or stale price");
+    if (p || b.positions.length >= r.maxPositions)
+      throw Error("Position limit reached");
+    if (controls(b, r, Date.now(), v)) throw Error(b.halted);
   }
+  const size = buy ? BigInt(budget(b, r, v, t)) : sellUnits(p!, r, reason);
+  if (buy && (size < 100000n || Number(size) + fee > b.cash))
+    throw Error("Exposure, depth or cash limit");
   const start = Date.now();
-  const result = await quote(t, buy, buy ? String(size) : p!.units, b);
+  await delay(r.delayMs);
+  if (cancelled()) return;
+  if (fails(t, start, r.failurePct)) throw Error("Simulated execution failure");
+  const result = await quote(t, buy, String(size), b);
   const latency = Date.now() - start;
-  const out = (result * BigInt(10000 - rules.slippageBps)) / 10000n;
-  if (out <= 0n || latency > 7000) throw Error("Empty or expired quote");
-  const sol = buy ? size + fee : Number(out) - fee;
-  if (
-    !Number.isSafeInteger(sol) ||
-    sol <= 0 ||
-    !Number.isSafeInteger(b.cash + sol)
-  )
-    throw Error("Invalid fill or fees exceed proceeds");
-  const units = buy ? String(out) : p!.units;
-  const strategy =
-    p?.strategy ?? (reason === "Manual" ? "Manual" : rules.strategy);
-  if (buy) {
-    b.cash -= sol;
-    b.positions.push({
-      mint,
-      symbol: t.symbol,
-      units,
-      cost: sol,
-      peak: sol / SOL,
-      opened: Date.now(),
-      strategy,
-    });
-  } else {
-    b.cash += sol;
-    b.positions = b.positions.filter((p) => p.mint !== mint);
-  }
-  b.fills.unshift({
-    time: Date.now(),
-    mint,
-    symbol: t.symbol,
-    side: buy ? "Buy" : "Sell",
-    units,
-    sol: sol / SOL,
-    fee: fee / SOL,
-    pnl: buy ? undefined : (sol - p!.cost) / SOL,
+  if (cancelled()) return;
+  if (latency > 12000 || !result || (buy && stale(t, Date.now())))
+    throw Error("Expired quote");
+  const out = (result * BigInt(10000 - r.slippageBps)) / 10000n;
+  const strategy = p?.strategy ?? (reason === "Manual" ? "Manual" : r.strategy);
+  settle(
+    b,
+    t,
+    buy ? out : size,
+    buy ? Number(size) + fee : Number(out) - fee,
+    fee,
+    Date.now(),
     reason,
     strategy,
     latency,
-  });
-}
-
-function signal(b: Book, t: Token) {
-  if (b.mode === "market" && !t.discovery?.length) return false;
-  if (
-    t.flags.length ||
-    stale(t, Date.now()) ||
-    b.positions.some((p) => p.mint === t.mint)
-  )
-    return false;
-  if (b.rules.strategy === "Momentum") return t.change >= 2 && t.change <= 15;
-  const f = b.forecasts.find((f) => f.mint === t.mint);
-  return (
-    f &&
-    f.time === b.history[t.mint]?.at(-2)?.time &&
-    f.median > t.price * 1.02 &&
-    f.low > t.price * (1 - b.rules.stop / 100)
+    p,
   );
+  note(b, buy ? "Buy" : "Exit", reason, t);
 }
-
-async function automate(b: Book) {
-  const { stop, target, trail } = b.rules;
-  const errors: string[] = [];
+export async function exits(b: Book, fee: number, cancelled: () => boolean) {
+  let ok = true;
   for (const p of b.positions) {
+    if (cancelled()) return false;
     const t = b.tokens.find((t) => t.mint === p.mint);
     if (!t || stale(t, Date.now())) {
-      errors.push(p.symbol + " mark unavailable");
+      note(b, "Error", "Missing mark · " + p.symbol, t);
+      ok = false;
       continue;
     }
-    const current = mark(p, t);
-    p.peak = Math.max(current, p.peak);
-    const change = ((current * SOL) / p.cost - 1) * 100;
-    const reason =
-      change <= -stop
-        ? "Stop loss"
-        : change >= target
-          ? "Take profit"
-          : current <= p.peak * (1 - trail / 100)
-            ? "Trailing stop"
-            : "";
+    const f = b.forecasts.find(
+      (f) => f.mint === p.mint && Date.now() - f.time < interval(b.mode) * 1.5,
+    );
+    const reason = exitSignal(p, t, b.rules, Date.now(), f);
     if (reason)
       try {
-        await fill(b, p.mint, false, reason);
+        await fill(b, t.mint, false, reason, fee, cancelled);
       } catch {
-        errors.push(p.symbol + " exit failed");
+        note(b, "Error", reason + " exit unavailable", t);
+        ok = false;
       }
   }
-  const candidate = b.tokens.find(
-    (t) =>
-      signal(b, t) &&
-      !b.fills.some((f) => f.mint === t.mint && f.time >= b.updated),
-  );
-  if (
-    !errors.length &&
-    candidate &&
-    b.positions.length < b.rules.maxPositions &&
-    b.cash >= Math.round(b.rules.size * SOL) + b.rules.feeLamports
-  ) {
-    try {
-      await fill(b, candidate.mint, true, b.rules.strategy);
-    } catch {
-      errors.push(candidate.symbol + " entry failed");
-    }
-  }
-  b.message = errors.join(" · ");
+  return ok;
 }
-
-export const interval = (mode: Mode) => (mode === "market" ? 60000 : 5000);
-// Compare only samples in the same continuous window as this forecast.
-export function observe(f: Forecast, points: Point[]) {
-  const origin = points.findIndex((p) => p.time === f.time);
-  if (origin < 0) return false;
-  f.observed = points.slice(origin + 1, origin + 4).map((p) => p.value);
-  f.actual = f.observed[2];
-  return true;
-}
-export async function tick(b: Book) {
-  const latest = b.mode === "market" ? await discover(b) : sandbox(b.tick + 1);
-  const now = Date.now();
-  b.tick++;
+export function absorb(b: Book, latest: Token[], now: number): Frame {
+  const cadence = interval(b.mode);
+  const retained = new Set([
+    ...(b.watched ?? []),
+    ...b.positions.map((p) => p.mint),
+    ...(b.arena?.bots.flatMap((bot) => bot.positions.map((p) => p.mint)) ?? []),
+  ]);
   b.tokens = [
     ...latest,
     ...b.tokens
       .filter(
-        (t) =>
-          (b.positions.some((p) => p.mint === t.mint) ||
-            b.watched?.includes(t.mint)) &&
-          !latest.some((n) => n.mint === t.mint),
+        (t) => retained.has(t.mint) && !latest.some((n) => n.mint === t.mint),
       )
-      .map((t) => ({ ...t, seen: 0, flags: ["Price unavailable"] })),
+      .map((t) => ({
+        ...t,
+        seen: 0,
+        flags: ["Price unavailable"],
+        grade: "Restricted" as const,
+      })),
   ];
-  b.history = Object.fromEntries(
-    latest.map((t) => {
-      const previous = b.history[t.mint] ?? [];
-      const last = previous.at(-1);
-      const history =
-        last &&
-        now - last.time < interval(b.mode) * 1.5 &&
-        now - last.time > interval(b.mode) * 0.5
-          ? previous
-          : [];
-      const points = [...history.slice(-119), { time: now, value: t.price }];
-      for (const f of b.forecasts) {
-        if (
-          f.mint === t.mint &&
-          f.actual === undefined &&
-          f.time >= (points.at(-4) ?? points[0]).time
-        )
-          observe(f, points);
+  const available: Forecast[] = [];
+  for (const t of latest) {
+    const previous = b.history[t.mint] ?? [],
+      last = previous.at(-1);
+    if (last && now - last.time < cadence * 0.5) {
+      classify(b, t, previous, now);
+      continue;
+    }
+    const history = last && now - last.time < cadence * 1.5 ? previous : [];
+    const { volume, liquidity, pressure, holders, buyers, solUsd } = t;
+    const points = [
+      ...history.slice(-119),
+      {
+        time: now,
+        value: t.price,
+        volume,
+        liquidity,
+        pressure,
+        holders,
+        buyers,
+        solUsd,
+      },
+    ];
+    b.history[t.mint] = points;
+    classify(b, t, points, now);
+    for (const f of b.forecasts) {
+      if (f.mint !== t.mint || f.time < points[0].time) continue;
+      if (f.time === history.at(-1)?.time && (f.generated ?? 0) <= now) {
+        // Replay sees only information that was known before the decision.
+        const { inputs, actual, observed, outlook, ...prediction } = f;
+        available.push(prediction);
       }
-      return [t.mint, points];
-    }),
+      observe(f, points);
+    }
+  }
+  for (const [key, series] of Object.entries(b.history))
+    if (now - (series.at(-1)?.time ?? 0) > cadence * 3) delete b.history[key];
+  b.registry = Object.fromEntries(
+    Object.entries(b.registry ?? {})
+      .filter(([, r]) => now - r.seen < 7 * 86400000)
+      .sort((a, c) => c[1].seen - a[1].seen)
+      .slice(0, 3000),
   );
   b.updated = now;
-  b.message = "";
-  if (b.auto) await automate(b);
-  record(b);
+  b.tick++;
+  b.message = b.warnings?.join(" · ") ?? "";
+  const frame = {
+    time: now,
+    mode: b.mode,
+    tokens: b.tokens,
+    forecasts: available,
+    cadence,
+  };
+  if (b.arena?.enabled) advance(b.arena, frame);
+  return frame;
+}
+export async function automate(
+  b: Book,
+  frame: Frame,
+  fee: number,
+  cancelled: () => boolean,
+) {
+  if (!b.auto) return;
+  const ready = await exits(b, fee, cancelled);
+  controls(b, b.rules, Date.now(), value(b));
+  if (!ready || cancelled() || b.halted) {
+    note(b, "Skip", b.halted || "Waiting for safe exit conditions");
+    return;
+  }
+  const signals = new Map(frame.forecasts.map((f) => [f.mint, f]));
+  const candidates = [];
+  for (const t of b.tokens) {
+    const reason = stale(t, Date.now())
+      ? "Stale"
+      : qualify(
+          b,
+          t,
+          b.rules,
+          Date.now(),
+          b.rules.strategy,
+          signals.get(t.mint),
+        );
+    if (reason) note(b, "Skip", reason, t);
+    else candidates.push(t);
+  }
+  if (b.rules.strategy === "Control")
+    candidates.sort((a, c) => a.mint.localeCompare(c.mint));
+  const t = candidates[0];
+  if (t)
+    try {
+      await fill(b, t.mint, true, b.rules.strategy, fee, cancelled);
+    } catch (e) {
+      note(
+        b,
+        "Error",
+        e instanceof Error && e.constructor === Error
+          ? e.message
+          : "Quote unavailable",
+        t,
+      );
+    }
 }

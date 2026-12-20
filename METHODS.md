@@ -1,0 +1,50 @@
+# Interpreting Orbit
+
+## Data collection
+
+Mainnet discovery targets one sample per minute. A scan combines the top 30 organic, top 30 trending and up to 12 recent priced listings. Graduated labels use the graduation timestamp when present. Recent listings are ordered by first pool creation. Solana Kit reads confirmed mint accounts in batches. Held, pinned and up to 60 recently ranked mints are explicitly requested, with a six-hour priority window. Losing coverage can still interrupt a series. Synthetic sampling uses five-second steps.
+
+The mainnet desk targets position quotes every five seconds and priority watch marks every 15 seconds. These checks update marks without adding synthetic candles. Solana subscriptions can accelerate the next check on a pool event. The first pool may not be the active venue. Timing is approximate, especially with keyless rate limits. Delayed and failed calls are visible on Health. A sampled stop can miss intraperiod moves entirely.
+
+## Eligibility and identity
+
+- Eligible requires no flags and current organic or trending membership on mainnet.
+- Observation covers lower activity, liquidity or off-list mints. A manually loaded, unflagged token may be bought manually while outside the rankings.
+- Restricted covers insufficient verification, concentration, possible copycats and extensions that need inspection.
+- Rejected includes active authorities, Jupiter warnings and selected high-risk extensions.
+
+Screening checks a $50,000 liquidity floor, organic score of 55 and top-holder concentration of at most 45%. These are experimental thresholds. A missing measurement can block an entry. Token metadata and metadata pointers are accepted as extension types. This says nothing about metadata truthfulness.
+
+The active registry compares normalized names and tickers, shared image URLs, token creators and pool chronology. Artwork comparison fetches a bounded number of images from the Jupiter CDN and compares 64-bit difference hashes with a maximum of four changed bits. Results enter later scans. Other image hosts, unavailable images and low-information icons may lack a fingerprint. Similarity does not prove impersonation and a first pool date does not establish origin. Creator reuse is informational. Use the complete mint address.
+
+## Strategies and controls
+
+All seven portfolios have the same starting balance and limits. They use the latest available frame in timestamp order.
+
+| Strategy | Entry condition |
+| --- | --- |
+| Momentum | 2–15% five-minute move or synthetic five-step equivalent |
+| Chronos | Prior forecast median exceeds current price by 2% and its lower bound exceeds the stop threshold |
+| Chronos + RSI | RSI(8) below 30 and median gain above 1% from forecast origin. An RSI above 70 with median loss beyond 1% can also trigger exit |
+| Second pump | Surge of 8% followed by 5% pullback, quiet four-sample base, liquidity retention, renewed volume and buy pressure, then a break above the base |
+| Chronos + Volume | Chronos with at least 1.15 times the earlier rolling volume |
+| Combined | Chronos and volume with at least 55% buy pressure plus momentum or a breakout |
+| Control | Lexicographically first eligible mint with no price signal |
+
+The desk takes at most one new entry per scan. Orders use a quote-only Jupiter request without a taker. The estimated fee is the higher of the configured floor and 5,000 lamports plus a priority estimate using the 75th percentile of recent fees and an assumed 250,000 compute units. Quotes can fail. Synthetic desk fills use a simplified reserve curve and assumed $150 SOL. Simulation does not reproduce inclusion, rent, MEV, exact token fees or partial on-chain execution.
+
+Arena and Replay share the same deterministic paper simulator. Entries queue for the next observation, subject to fresh eligibility. Exits use sampled marks, a simplified liquidity curve, a 0.3% assumed swap fee, slippage and the configured fixed fee. The cost multiplier stresses these assumptions. These fills can differ from desk quotes. Missing marks freeze entries and carry the prior portfolio valuation forward. Compare strategies within the same run, especially for highly illiquid assets.
+
+Position size is the smallest of the configured order cap, stop-risk budget, available exposure, cash and 0.5% of reported depth. A loss can exceed the stop-risk budget. With partial sales enabled, the first sale occurs at half target. The remaining units retain their proportional cost basis. Stop, trailing stop, break-even, maximum age and liquidity deterioration are evaluated while running. Daily loss, drawdown and loss streak checks restrict entries. They do not liquidate the portfolio. Peak drawdown can remain binding even after a daily reset.
+
+## Inference and evaluation
+
+The scheduler prioritizes age since last inference, open positions, pinned assets, breakout status and organic score. Automatic inference requires 15 continuous observations. The latest 120 are retained per active mint. Manual requests may backfill from an active GeckoTerminal token/SOL pool. At most two consecutive empty bars can carry forward a prior close. Stale, incompatible and discontinuous histories are rejected. Observations are modeled at regular intervals even if the server clock introduces jitter.
+
+The Python service processes several independent series per call without cross-learning. Optional covariates include rolling volume, price change magnitude, volume acceleration, buyers, pressure, liquidity, holders, RSI and SOL reference price. Only complete features shared by the entire batch enter the model. These are past measurements. Additional features can degrade results.
+
+Each run stores 1, 3, 5, 15, 30 and 60-step predictions and the first three quantile paths. The chart's Buy, Sell and Wait are the RSI confluence rules at the three-step origin. The other strategies have separate decision criteria. No percentile is a guarantee. Metrics use matched observations from the same uninterrupted series.
+
+Replay consumes archived market frames and only forecasts available by the decision timestamp. It does not rerun Chronos on future data. Choose a recent window, optionally skip an initial segment and start with fresh portfolios. The retained features can refer to earlier observations. The skip setting is a holdout boundary, not automatic training. This cannot reconstruct pre-installation performance or repair missing observations.
+
+Review net results, round-trip count, drawdown, fees, profit factor and unresolved outcomes together. Risk ratio is unannualized sampled mean return divided by its standard deviation. The control strategy can also lose money. Repeated tuning on the same interval invalidates a holdout. Compare across separate time periods, feeds and conditions before drawing conclusions.

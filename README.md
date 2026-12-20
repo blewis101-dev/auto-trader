@@ -1,65 +1,60 @@
 # Orbit
 
-Local, single-user Solana paper trading with SolidJS, strict TypeScript, Solana Kit, Jupiter, Chronos-2 and optional DeepAgent reviews. The app never needs a wallet or signing key.
+Local Solana paper trading and strategy research with SolidJS, strict TypeScript, Solana Kit, MongoDB, Chronos-2 and optional DeepAgent reports. No signer, wallet secret, order submission or real funds are needed.
 
-## Start here
+## Start locally
 
-Use Node 22.21+ or a current Node 24 release. Run these commands from the repository root.
+Use Node 22.21+ or Node 24. Run from the checkout root. Copy .env.example to .env if you want to configure providers. Keep .env private.
 
 ```sh
 npm ci
 npm run build
-npm start
+npm start -- --mainnet
 ```
 
-Open http://127.0.0.1:4173. For hot reload use `npm run dev` instead of building and starting. Run `npm run typecheck` for static diagnostics.
+Open http://127.0.0.1:4173. For hot reload run `npm run dev`. Run `npm run typecheck` for static diagnostics. Start just one server in a work directory. The service binds to loopback. Keep the terminal running. Closing a tab does not stop a running paper strategy.
 
-The synthetic market starts with 10 simulated SOL. Choose an eligible token and **Paper buy**, or click **Start bot** to enable entries and exits on the next sample. Select a position to sell it. The sliders button changes risk rules and resets the active book. Reset clears that book, including its history and settings. Pause disables automatic exits too.
-
-## Mainnet prices, simulated fills
-
-Choose **Solana mainnet** in the feed selector or run `npm start -- --mainnet`. No key is needed for public discovery. Requests are spaced 2.1 seconds apart without credentials. For higher limits, copy `.env.example` to `.env`, set a server-side [Jupiter API key](https://developers.jup.ag/portal), optionally set SOLANA_RPC_URL to a dedicated mainnet endpoint and restart. The two accounts have independent balances and histories. Switching pauses the previous account. Restart always pauses trading. Keep the server running for automatic decisions. Closing the tab alone does not stop the bot.
-
-Paste a Solana mint under **Discovery → Load & pin** or pick a token and pin it in the detail panel. Up to 20 pinned mints are refreshed even if they leave the rankings. If RPC is unavailable, prices remain visible but unverified assets are blocked for new paper entries.
-
-With the Python service running, click **Run Chronos-2** on the selected token. Manual requests can inspect screened assets without lifting trade restrictions. Below 15 local samples, the server requests consecutive one-minute closes from an active direct token/SOL pool on GeckoTerminal. Missing intervals, mismatched pairs and large price discontinuities are excluded. If there is insufficient history, keep the mint pinned on mainnet for 15 consecutive samples. The three forecast rows show 10th, 50th and 90th percentiles in SOL. When automation is active with the Chronos strategy, an eligible manual forecast may inform the next decision.
-
-Jupiter Tokens v2 provides organic and trending candidates and refreshes held mints. [Solana Kit](https://www.solanakit.com/) reads confirmed mint data in batches. The screen blocks unknown or active authorities, unsupported extensions, high or missing concentration, low liquidity, low organic scores and conflicting normalized names, symbols or identical icon URLs in the current scan. This is a conservative filter. It can miss copies outside the scan and flag legitimate tokens sharing metadata. It does not establish safety or provenance.
-
-The server requests [Jupiter Swap v2 orders](https://developers.jup.ag/docs/api-reference/swap/order) without a taker. It uses the returned raw output after a configurable slippage haircut and applies the fixed fee in lamports. It never signs or submits. Quotes already reflect route pricing. Latency is measured, with no model for inclusion, account rent, network contention or partial fills. Missing quotes reject the order. Failed refreshes skip automated decisions. Equity uses the latest SOL-denominated marks before liquidation costs. Stale positions can distort equity. Synthetic prices follow repeating curves with a simplified impact estimate assuming $150 per SOL and a 0.3% simulated swap fee. Synthetic returns have no predictive meaning.
-
-## Forecasts
-
-**Run Chronos-2** opens a chart for that specific forecast. Inspect prices with the pointer or arrow keys. The plot shows the input series, three predicted medians, a P10–P90 range, RSI(8), and subsequent observations as prices arrive. Reopen the latest 32 charts from Forecasts. Older records retain their summary. Records made before chart support have no saved input series.
-
-The chart reproduces the original report signal at the starting sample. Buy requires RSI below 30 and a final median more than 1% above the starting mark. Sell requires RSI above 70 and a median more than 1% below it. Other combinations display Wait. The label alone never submits an order. **Start bot** enables automated paper entries and exits using the configured strategy described below. A manual forecast can inform an active Chronos strategy.
-
-New automatic entries require current organic or trending membership. Pinned tokens and open positions outside the rankings remain visible for research and exit management. For SOL pool history, GeckoTerminal can carry the last close across a minute with no swaps. Orbit stops the lookback after two consecutive empty bars.
-
-In a separate terminal with a Python 3.11 virtual environment active, run:
+In a separate terminal, activate a Python virtual environment and run
 
 ```sh
 python -m pip install -r python/requirements.txt
 python python/server.py
 ```
 
-First startup downloads autogluon/chronos-2-small on CPU. The local service listens on port 8000. Automatic forecasts use the first eligible candidate with 15 consecutive local samples. Each forecast targets three steps ahead. Market sampling targets 60 seconds and synthetic sampling targets five seconds. Gaps over 1.5 intervals restart the window. Direction accuracy compares the forecast median and the observed third subsequent price to the same starting mark. Missing outcomes are excluded. Forecasts retain the most recent 1,000 records. The Python demonstration script uses artificial history.
+The Python service downloads autogluon/chronos-2-small on first use and loads it on CPU. Node uses the /batch endpoint on port 8000. Restart both services after upgrading from the original single-forecast implementation.
 
-Momentum enters on a 2–15% move over five minutes or five synthetic steps. Chronos mode requires the preceding forecast to exceed the current price by 2% with the lower quantile above the configured stop. Neither rule has been validated for profitability. At most one new position opens per tick. All positions use the active stop, target and trailing rules while automation runs. Trigger levels are evaluated on samples and can be crossed between observations. Rules are experimental defaults.
+## A first research run
 
-## Optional DeepAgent
+1. Choose Synthetic market to learn the controls, or Solana mainnet for Jupiter observations. These accounts are separate. Synthetic prices use periodic functions and can't establish a trading advantage.
+2. In Discovery, select a row or paste a mint and choose Load & pin. Pinning keeps up to 20 mints in the refresh set. Watchtower shows stages, screening and identity notes. Select a mint there to return to the desk.
+3. Run Chronos-2 opens the selected token's report. It submits no order. When the active strategy uses forecasts, the result may influence a later paper decision. Reopen the latest 32 charts in Forecasts. Older records have summaries.
+4. Start bot activates the desk strategy including automatic exits. Manual positions also use exit rules while automation runs. Journal displays reasons for skipped entries and the status of simulated executions.
+5. Arena → Start Arena runs all seven experimental portfolios independently. It copies the starting balance and rules at creation. New run replaces the comparison. Pause all stops both systems, including automated exits. Restart or switching feed pauses automation.
+6. Performance shows forecast errors and coverage. Replay reruns the comparison on saved observations. Health reports elapsed times, last successful task times, model CPU milliseconds and errors. Question marks reveal explanations on hover or focus.
+7. Record a hypothesis and freeze settings before evaluating a later period. Repeat at higher costs and in different market conditions. Use resolved count, missing outcomes, drawdown and net returns together. An impressive backtest alone is not evidence of future profitability.
 
-Set OPENAI_API_KEY and optionally AGENT_MODEL in .env. An explicit review sends the selected market snapshot, price history, risk settings and forecast to the configured model. Reviews can incur model charges. The agent has no trading tool. There is no social data provider.
+## Storage and migration
 
-## Storage and development
+Without MONGODB_URI the server loads existing .paper/accounts.json on first use, keeps it untouched, and persists independent active books under .paper/checkpoints. It archives up to 5,000 compressed research frames per feed, limited by the retention window. Copy the whole .paper directory with the server stopped for a local backup.
 
-The Node process binds to loopback only. Run one instance per working directory. The server atomically replaces .paper/accounts.json on updates. Trade fills are retained, the UI shows the latest 200, and equity retains 10,000 samples. Back up this file with the server stopped. This is a local research tool with no multi-user isolation.
+### Switch to MongoDB
 
-- shared/model.ts defines commands, validation and mark-to-market functions.
-- server/market.ts contains market adapters and quote logic.
-- server/engine.ts manages strategy, position limits and fill accounting.
-- server/analysis.ts integrates Chronos and DeepAgent.
-- server/index.ts serializes trading commands, persists books and streams snapshots.
-- src contains the reactive Solid dashboard. Vite builds only the browser bundle.
+1. Use a dedicated database such as orbit and a database user with read/write access to it, including index creation. For Atlas, allow the computer's network address in the project network settings.
+2. Stop Orbit. Set MONGODB_URI to the full driver connection string in your local .env. Set MONGODB_DB to the database name and RESEARCH_RETENTION_DAYS to 1–365. Never paste credentials in chat, source files or UI screenshots.
+3. Restart Orbit and check Health for MongoDB and the selected database. The first connection to a database without an account imports the corresponding local checkpoint and retained replay frames. An existing MongoDB account takes precedence. This is a one-time import, not two-way sync. Disconnecting returns to the separate local files.
+4. If configured storage cannot load, startup fails. A checkpoint failure pauses automation. Archive writes follow checkpoints asynchronously. Inspect Health for failures. Use one Orbit instance per database. Back up MongoDB separately.
 
-The original [Solid AI Trader snapshot](https://github.com/solanacryptodev/solid-ai-trader/tree/068461206b9c9aa9d2c99a9c94648cfe10f5c34d) contains the earlier plans and SolidStart prototype. This version replaces the template routes, disconnected scanner services, mock metrics and social pipeline. Historical replay, audited execution modeling and walk-forward strategy evaluation remain future work.
+Accounts are compressed recovery snapshots, one per feed. Preferences retain the selected feed. Frames contain timestamped token snapshots, eligibility and the predictions available for that decision. Forecasts store sampled horizons and observed outcomes. Separate collections contain equity, decisions, reviews, registry and fills. TTL indexes on frames, forecasts, decisions, reviews and equity use expiresAt, default 30 days from observation. Changing retention affects newly written records. MongoDB removes expired records asynchronously. Accounts, fills and registry have no TTL. Account summaries and histories in checkpoints are independent of archive expiry. Resetting the desk does not purge archives.
+
+The rolling registry covers up to 3,000 recently seen mints over seven days for active screening. The dashboard retains up to 1,000 recent forecasts, 250 decision entries and 50 reports per account. Fills grow with trading activity. Checkpoints have a size guard before MongoDB's document limit. Back up and archive long experiments before resetting.
+
+## Providers
+
+- JUPITER_API_KEY is optional for public discovery. Requests are spaced by 2.1 seconds without a key and 1.05 seconds with a key. A quote endpoint may still require credentials. Failed quotes reject the simulated order.
+- SOLANA_RPC_URL selects the confirmed mainnet RPC. SOLANA_WS_URL optionally enables first-pool account notifications for desk holdings to bring forward price polls. Notifications are hints. Polling remains active.
+- CHRONOS_BATCH_SIZE sets 1–12 mints per model batch, default 4. CHRONOS_FEATURES=true adds past covariates when available across the batch. Start with the price-only baseline. CHRONOS_SERVICE_URL overrides the local model URL.
+- OPENAI_API_KEY enables optional model requests using AGENT_MODEL. Intelligence provides daily, post-trade and strategy summaries. DAILY_AGENT_REVIEW=true requests a daily report when configured and the server is active. Requests send selected research data and can incur charges. The agent has no trading tools.
+
+## Research methodology
+
+See [METHODS.md](METHODS.md) for the exact strategies, signal timing, screening assumptions, cost model and limitations. See [the original project](https://github.com/solanacryptodev/solid-ai-trader/tree/068461206b9c9aa9d2c99a9c94648cfe10f5c34d) for the earlier prototype.

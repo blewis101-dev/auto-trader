@@ -1,5 +1,12 @@
 import { For, createSignal } from "solid-js";
-import { settings, type Rules, type Command } from "../shared/model";
+import {
+  settings,
+  strategies,
+  type Rules,
+  type Command,
+} from "../shared/model";
+import { Help, hints } from "./help";
+import { describe } from "../shared/research";
 const fields: Record<Exclude<keyof Rules, "strategy">, string> = {
   size: "Order size · SOL",
   maxPositions: "Max positions",
@@ -8,6 +15,17 @@ const fields: Record<Exclude<keyof Rules, "strategy">, string> = {
   trail: "Trailing stop · %",
   slippageBps: "Slippage · bps",
   feeLamports: "Fee · lamports",
+  riskPct: "Risk per entry · %",
+  exposure: "Exposure cap · %",
+  dailyLoss: "Daily loss · %",
+  maxDrawdown: "Drawdown limit · %",
+  lossStreak: "Loss streak",
+  maxMinutes: "Hold limit · min",
+  cooldown: "Cooldown · min",
+  partialPct: "Partial sale · %",
+  breakEven: "Break-even trigger · %",
+  delayMs: "Quote delay · ms",
+  failurePct: "Failure rate · %",
 };
 export function Settings(props: {
   rules: Rules;
@@ -45,7 +63,7 @@ export function Settings(props: {
       >
         <div class="fields">
           <label>
-            Strategy
+            Strategy <Help text={describe[draft().strategy]} />
             <select
               value={draft().strategy}
               onChange={(e) =>
@@ -55,14 +73,15 @@ export function Settings(props: {
                 })
               }
             >
-              <option>Momentum</option>
-              <option>Chronos</option>
+              <For each={strategies}>
+                {(s) => <option selected={draft().strategy === s}>{s}</option>}
+              </For>
             </select>
           </label>
           <For each={Object.keys(fields) as (keyof typeof fields)[]}>
             {(key) => (
               <label>
-                {fields[key]}
+                {fields[key]} <Help text={hints[key]} />
                 <input
                   type="number"
                   required
@@ -78,8 +97,8 @@ export function Settings(props: {
           </For>
         </div>
         <p>
-          Automatic exits run only while automation is on. Changes apply to
-          existing positions.
+          {describe[draft().strategy]} Desk rule changes apply to existing
+          positions. Restart the Arena to use these rules for a new comparison.
         </p>
         <button class="primary">Save rules</button>
       </form>
@@ -100,7 +119,7 @@ export function Settings(props: {
         onClick={async () => {
           if (
             confirm(
-              "Erase all trades, positions and settings in this account?",
+              "Start a fresh desk and Arena in this mode? Current positions, trade history and settings will be cleared. Archived research frames remain available.",
             ) &&
             (await props.send({ type: "reset", sol: initial() }))
           )

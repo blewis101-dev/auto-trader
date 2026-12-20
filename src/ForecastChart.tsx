@@ -11,6 +11,8 @@ import type { Book, Forecast } from "../shared/model";
 import { rsi8 } from "../shared/indicators";
 import { clock, price, tone, delta } from "./visuals";
 import "./forecast.css";
+import { describe } from "../shared/research";
+import { Help } from "./help";
 
 export function ForecastChart(props: {
   report: Forecast;
@@ -394,6 +396,53 @@ export function ForecastChart(props: {
           )}
         </Show>
       </div>
+      <Show when={f.outlook}>
+        <details class="outlook">
+          <summary>
+            All forecast horizons ·{" "}
+            {f.features?.length ? f.features.join(", ") : "prices only"}
+          </summary>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Horizon</th>
+                  <th>P10</th>
+                  <th>Median</th>
+                  <th>P90</th>
+                  <th>Move</th>
+                  <th>
+                    Actual{" "}
+                    <Help text="Observed only if the token kept a continuous price history. Missing observations remain blank." />
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <For
+                  each={
+                    props.book.forecasts.find(
+                      (o) => o.time === f.time && o.mint === f.mint,
+                    )?.outlook ?? f.outlook
+                  }
+                >
+                  {(s) => (
+                    <tr>
+                      <td>{label(s.horizon)}</td>
+                      <td>{price(s.low)}</td>
+                      <td>{price(s.median)}</td>
+                      <td>{price(s.high)}</td>
+                      <td class={tone(s.median - f.start)}>
+                        {delta((s.median / f.start - 1) * 100)}%
+                      </td>
+                      <td>{s.actual ? price(s.actual) : "—"}</td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </Show>
       <p>
         <b style={{ color: signalColor }}>{f.signal} at forecast start</b> ·{" "}
         {description}. {samples.length} samples
@@ -404,16 +453,17 @@ export function ForecastChart(props: {
           Paper bot {props.book.auto ? "running" : "paused"} ·{" "}
           {props.book.rules.strategy}
         </b>{" "}
-        · This signal is for review only.{" "}
+        · Opening the chart does not submit an order.{" "}
         {token()?.flags.length
           ? "New buys blocked by screening. "
-          : market && !token()?.discovery?.length
+          : market &&
+              !token()?.discovery?.some(
+                (s) => s === "Trending" || s === "Organic",
+              )
             ? "Outside ranked discovery. "
             : ""}
-        {props.book.rules.strategy === "Chronos"
-          ? "The bot checks the median and downside at the next refresh."
-          : "Entries use price momentum."}{" "}
-        Exits use stop, target and trailing rules.
+        {describe[props.book.rules.strategy]} Automatic exits require the desk
+        bot to be running.
       </p>
     </dialog>
   );

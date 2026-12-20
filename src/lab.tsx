@@ -1,0 +1,684 @@
+import { createMemo, createSignal, For, Show, Switch, Match } from "solid-js";
+import {
+  horizons,
+  type Arena,
+  type Snapshot,
+  type Command,
+  type Replay,
+  type Book,
+} from "../shared/model";
+import { performanceOf, forecastQuality, describe } from "../shared/research";
+import { clock, price, usd, num, delta, tone, Line } from "./visuals";
+import { Help } from "./help";
+import "./lab.css";
+
+export const sections = [
+  "Desk",
+  "Watchtower",
+  "Arena",
+  "Performance",
+  "Replay",
+  "Journal",
+  "Intelligence",
+  "Health",
+];
+export const guide = [
+  "Start bot manages this paper account. Run Chronos opens one forecast. Pause all stops the desk and comparison portfolios.",
+  "Follow price stages, activity and screening across refreshes. Pinned mints stay tracked outside the rankings.",
+  "Seven independent portfolios on the same observations. This switch is independent of Start bot.",
+  "Compare predictions with subsequent prices, including a simple unchanged-price baseline.",
+  "Reprocess saved frames in timestamp order. Only forecasts available at the decision are used.",
+  "Inspect entries, exits and rejection reasons. The newest 250 decisions are shown.",
+  "Optional model reviews are advisory. Requests include market and simulated trading data.",
+  "Monitor data age, model throughput, provider failures and archive status.",
+];
+const fmt = (v: number | null, d = 2) =>
+  v != null && Number.isFinite(v) ? num(v, d) : "—";
+const pct = (v: number | null) =>
+  v != null && Number.isFinite(v) ? fmt(v, 1) + "%" : "—";
+function Ranking(props: { arena: Arena }) {
+  const [which, pick] = createSignal("Momentum");
+  const active = () => props.arena.bots.find((b) => b.strategy === which())!;
+  return (
+    <>
+      <p>
+        {props.arena.ticks} cycles · Started{" "}
+        {new Date(props.arena.started).toLocaleString()} ·{" "}
+        {props.arena.bots[0].initial} SOL each · Entry on next sample
+      </p>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Equity</th>
+              <th>Return</th>
+              <th>Closed</th>
+              <th>Win %</th>
+              <th>Drawdown</th>
+              <th>
+                Factor{" "}
+                <Help text="Gross gains divided by absolute losses on completed trades. A dash indicates no losses or no trades." />
+              </th>
+              <th>Avg SOL</th>
+              <th>Fees</th>
+              <th>Avg min</th>
+              <th>
+                Risk ratio{" "}
+                <Help text="Mean divided by standard deviation of sampled equity returns. Unannualized. Compare only equal observation windows." />
+              </th>
+              <th>Skip / fail</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.arena.bots}>
+              {(b) => {
+                const metrics = createMemo(() => b.metrics ?? performanceOf(b));
+                return (
+                  <tr
+                    class="click"
+                    classList={{ chosen: which() === b.strategy }}
+                    onClick={() => pick(b.strategy)}
+                  >
+                    <td>
+                      <button class="plain">{b.strategy}</button>
+                    </td>
+                    <td>{fmt(metrics().v, 4)}</td>
+                    <td class={tone(metrics().net)}>{pct(metrics().pct)}</td>
+                    <td>{metrics().n}</td>
+                    <td>{pct(metrics().win)}</td>
+                    <td>{pct(metrics().drawdown)}</td>
+                    <td>{fmt(metrics().factor)}</td>
+                    <td>{fmt(metrics().expected, 5)}</td>
+                    <td>{fmt(metrics().fees, 6)}</td>
+                    <td>{fmt(metrics().minutes, 1)}</td>
+                    <td>{fmt(metrics().ratio, 3)}</td>
+                    <td>
+                      {b.skipped} / {b.failed}
+                    </td>
+                  </tr>
+                );
+              }}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      <div class="pair">
+        <article>
+          <header>
+            <h3>{active().strategy}</h3>
+            <span>{active().positions.length} open</span>
+          </header>
+          <p>{describe[active().strategy]}</p>
+          <Line data={active().equity} />
+          <p>
+            {active().reason} · {active().halted || "No risk halt"}
+          </p>
+        </article>
+        <article>
+          <h3>Recent executions</h3>
+          <For
+            each={active().fills.slice(0, 5)}
+            fallback={<p>No fills yet. Watch for a queued entry.</p>}
+          >
+            {(f) => (
+              <header class="row">
+                <span>
+                  {clock(f.time)} · {f.side} {f.symbol}
+                </span>
+                <span>{f.reason}</span>
+                <b>{fmt(f.sol, 5)} SOL</b>
+              </header>
+            )}
+          </For>
+        </article>
+      </div>
+      <p>
+        Simulated depth and swap costs, without Jupiter order quotes. Exit
+        triggers use sampled marks. Skips count cycles without a qualifying
+        entry. Failures count rejected executions.
+      </p>
+    </>
+  );
+}
+function Metrics(props: { b: Book }) {
+  const [group, setGroup] = createSignal("All");
+  const filtered = () =>
+    props.b.forecasts.filter((f) => {
+      switch (group()) {
+        case "Manual":
+          return f.manual === true;
+        case "Automatic":
+          return f.manual === false;
+        case "Organic":
+        case "Trending":
+          return f.sourceGroup?.includes(group());
+        case "Young":
+          return (f.ageHours ?? Infinity) < 24;
+        case "Thin":
+          return (f.depth ?? Infinity) < 100000;
+        case "Features":
+          return !!f.features?.length;
+        case "Prices only":
+          return f.features?.length === 0;
+        default:
+          return true;
+      }
+    });
+  const sources = createMemo(() =>
+    Array.from(new Set(props.b.fills.map((f) => f.source ?? "Other"))),
+  );
+  return (
+    <>
+      <header>
+        <p>
+          Resolved accuracy by horizon ·{" "}
+          {props.b.mode === "market" ? "1 minute" : "5 seconds"} per step
+        </p>
+        <select
+          aria-label="Forecast cohort"
+          value={group()}
+          onChange={(e) => setGroup(e.currentTarget.value)}
+        >
+          <For
+            each={[
+              "All",
+              "Manual",
+              "Automatic",
+              "Organic",
+              "Trending",
+              "Young",
+              "Thin",
+              "Features",
+              "Prices only",
+            ]}
+          >
+            {(key) => (
+              <option value={key}>
+                {key === "Young"
+                  ? "Under 24h"
+                  : key === "Thin"
+                    ? "Under $100k"
+                    : key}
+              </option>
+            )}
+          </For>
+        </select>
+      </header>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Horizon</th>
+              <th>Resolved</th>
+              <th>Direction</th>
+              <th>
+                MAPE{" "}
+                <Help text="Mean absolute percent error relative to the actual price. Lower is better." />
+              </th>
+              <th>
+                Flat MAPE{" "}
+                <Help text="Error if every prediction simply repeated the starting price." />
+              </th>
+              <th>
+                P10–90 coverage{" "}
+                <Help text="Share of outcomes inside the forecast interval. Nominal coverage is 80%." />
+              </th>
+              <th>
+                Signed move{" "}
+                <Help text="Average observed return multiplied by forecast direction. This excludes costs and is not a portfolio return." />
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={horizons}>
+              {(h) => {
+                const m = createMemo(() => forecastQuality(filtered(), h));
+                return (
+                  <tr>
+                    <td>{props.b.mode === "market" ? h + "m" : 5 * h + "s"}</td>
+                    <td>
+                      {m().n} / {m().total}
+                    </td>
+                    <td>{pct(m().correct)}</td>
+                    <td>{fmt(m().error, 3)}%</td>
+                    <td>{fmt(m().baseline, 3)}%</td>
+                    <td>{pct(m().covered)}</td>
+                    <td>{fmt(m().edge, 3)}%</td>
+                  </tr>
+                );
+              }}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Unresolved outcomes include tokens with gaps. Overlapping windows share
+        observations. Comparisons may be biased if tokens disappear from
+        coverage.
+      </p>
+      <h3>Desk outcomes by entry source</h3>
+      <For
+        each={sources()}
+        fallback={<p>Completed trades will appear here.</p>}
+      >
+        {(source) => {
+          const trades = () =>
+            props.b.fills.filter(
+              (f) =>
+                (f.source ?? "Other") === source && f.tradeProfit !== undefined,
+            );
+          return (
+            <header class="row">
+              <span>{source}</span>
+              <span>{trades().length} round trips</span>
+              <b>
+                {delta(
+                  trades().reduce((n, f) => n + f.tradeProfit!, 0),
+                  5,
+                )}{" "}
+                SOL
+              </b>
+            </header>
+          );
+        }}
+      </For>
+    </>
+  );
+}
+export function Lab(props: {
+  page: string;
+  state: Snapshot;
+  send: (c: Command) => Promise<boolean>;
+  select: (mint: string) => void;
+  result?: Replay;
+  pending: boolean;
+}) {
+  const b = () => props.state.book,
+    h = () => props.state.health!;
+  const [limit, choose] = createSignal(500),
+    [split, setSplit] = createSignal(0),
+    [cost, setCost] = createSignal(1);
+  const [filter, update] = createSignal("");
+  const [sort, category] = createSignal("All");
+  const rows = () =>
+    b().tokens.filter((t) =>
+      [
+        ...(t.discovery ?? []),
+        t.stage,
+        t.grade,
+        "All",
+        ...(b().watched?.includes(t.mint) ? ["Pinned"] : []),
+        ...(t.acceleration && t.acceleration >= 1.15 ? ["Accelerating"] : []),
+      ].includes(sort()),
+    );
+  return (
+    <section class="panel lab">
+      <header>
+        <h2>
+          {props.page} <Help text={guide[sections.indexOf(props.page)]} />
+        </h2>
+        <span>
+          {b().mode === "market" ? "Mainnet" : "Synthetic"} · Paper only
+        </span>
+      </header>
+      <Switch>
+        <Match when={props.page === "Watchtower"}>
+          <header>
+            <p>
+              Stage uses up to 30 continuous samples. Choose a token to inspect
+              it.
+            </p>
+            <select
+              aria-label="Watchtower filter"
+              value={sort()}
+              onChange={(e) => category(e.currentTarget.value)}
+            >
+              <For
+                each={[
+                  "All",
+                  "Eligible",
+                  "Observation",
+                  "Restricted",
+                  "Rejected",
+                  "Pinned",
+                  "Organic",
+                  "Trending",
+                  "Previously ranked",
+                  "Recent",
+                  "Graduated",
+                  "Accelerating",
+                  "Momentum",
+                  "Pullback",
+                  "Consolidation",
+                  "Accumulation",
+                  "Breakout",
+                ]}
+              >
+                {(s) => <option>{s}</option>}
+              </For>
+            </select>
+          </header>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Token</th>
+                  <th>
+                    Stage{" "}
+                    <Help text="A surge of at least 8%, pullback of 5%, quiet base and renewed buying can produce Breakout. Experimental thresholds." />
+                  </th>
+                  <th>Screen</th>
+                  <th>Price · SOL</th>
+                  <th>
+                    Volume ×{" "}
+                    <Help text="Current rolling five-minute volume divided by the earlier window, up to five samples ago." />
+                  </th>
+                  <th>Buys</th>
+                  <th>Liquidity</th>
+                  <th>Retained</th>
+                  <th>Holders Δ</th>
+                  <th>
+                    Volatility{" "}
+                    <Help text="Root mean square of recent price returns." />
+                  </th>
+                  <th>Samples</th>
+                  <th>Source</th>
+                  <th>Identity and flags</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={rows()}>
+                  {(t) => (
+                    <tr class="click" onClick={() => props.select(t.mint)}>
+                      <td>
+                        <button class="plain">{t.symbol}</button>
+                      </td>
+                      <td>{t.stage ?? "Waiting"}</td>
+                      <td>
+                        <small class={t.grade === "Eligible" ? "pass" : "flag"}>
+                          {t.grade ?? "Pending"}
+                        </small>
+                      </td>
+                      <td>{price(t.price)}</td>
+                      <td>{fmt(t.acceleration ?? null)}</td>
+                      <td>{pct((t.pressure ?? NaN) * 100)}</td>
+                      <td>{usd(t.liquidity)}</td>
+                      <td>{pct(t.retention ?? null)}</td>
+                      <td>{pct(t.growth ?? null)}</td>
+                      <td>{pct(t.volatility ?? null)}</td>
+                      <td>{b().history[t.mint]?.length ?? 0}</td>
+                      <td>{t.discovery?.join(", ")}</td>
+                      <td>
+                        {[t.identity, ...t.flags].filter(Boolean).join(" · ") ||
+                          "—"}
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+          <p>{rows().length} matching tokens</p>
+        </Match>
+        <Match when={props.page === "Arena"}>
+          <header>
+            <p>
+              Compare seven portfolios using identical market frames. Arena
+              rules are frozen at creation.
+            </p>
+            <div class="controls">
+              <button
+                disabled={props.pending}
+                onClick={() =>
+                  confirm(
+                    "Replace all seven Arena portfolios with fresh paper balances and current rules?",
+                  ) && props.send({ type: "restartArena" })
+                }
+              >
+                New run
+              </button>
+              <button
+                class="primary"
+                disabled={props.pending}
+                onClick={() =>
+                  props.send({ type: "arena", enabled: !b().arena?.enabled })
+                }
+              >
+                {b().arena?.enabled ? "Pause Arena" : "Start Arena"}
+              </button>
+            </div>
+          </header>
+          <Show
+            when={b().arena}
+            fallback={
+              <For each={Object.entries(describe)}>
+                {([name, why]) => (
+                  <header class="row">
+                    <b>{name}</b>
+                    <span>{why}</span>
+                  </header>
+                )}
+              </For>
+            }
+          >
+            {(a) => <Ranking arena={a()} />}
+          </Show>
+        </Match>
+        <Match when={props.page === "Replay"}>
+          <p>
+            Use saved observations with current desk rules. Entry decisions use
+            only predictions already available at that time. Resume with a fresh
+            portfolio at the selected holdout boundary.
+          </p>
+          <form
+            class="controls"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void props.send({
+                type: "replay",
+                limit: limit(),
+                split: split(),
+                costs: cost(),
+              });
+            }}
+          >
+            <label>
+              Recent frames
+              <input
+                type="number"
+                min="10"
+                max="5000"
+                value={limit()}
+                onChange={(e) => choose(e.currentTarget.valueAsNumber)}
+              />
+            </label>
+            <label>
+              Skip first %{" "}
+              <Help text="Reserve the later observations for an untouched evaluation. Keep rules fixed before viewing holdout results." />
+              <input
+                type="number"
+                min="0"
+                max="90"
+                value={split()}
+                onChange={(e) => setSplit(e.currentTarget.valueAsNumber)}
+              />
+            </label>
+            <label>
+              Cost multiplier
+              <input
+                type="number"
+                min="1"
+                max="5"
+                step=".1"
+                value={cost()}
+                onChange={(e) => setCost(e.currentTarget.valueAsNumber)}
+              />
+            </label>
+            <button class="primary" disabled={props.pending}>
+              Run replay
+            </button>
+          </form>
+          <Show when={props.result}>
+            {(r) => (
+              <>
+                <p>
+                  {r().count} frames through{" "}
+                  {new Date(r().last).toLocaleString()} · {r().costs}× costs ·{" "}
+                  {r().split}% skipped
+                </p>
+                <Ranking arena={r().arena} />
+              </>
+            )}
+          </Show>
+        </Match>
+        <Match when={props.page === "Performance"}>
+          <Metrics b={b()} />
+        </Match>
+        <Match when={props.page === "Journal"}>
+          <header>
+            <p>Desk decisions · newest first</p>
+            <input
+              placeholder="Filter token or reason"
+              value={filter()}
+              onInput={(e) => update(e.currentTarget.value)}
+            />
+          </header>
+          <div class="scroll">
+            <For
+              each={b().log?.filter((d) =>
+                [d.symbol, d.kind, d.reason, d.strategy]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(filter().toLowerCase()),
+              )}
+              fallback={
+                <p>
+                  No matching decisions. Start the desk bot for entry reasoning.
+                </p>
+              }
+            >
+              {(d) => (
+                <header class="row">
+                  <span>
+                    {clock(d.time)} · {d.strategy}
+                  </span>
+                  <b>
+                    {d.symbol} · {d.kind}
+                  </b>
+                  <span>{d.reason}</span>
+                </header>
+              )}
+            </For>
+          </div>
+          <h3>Execution notes</h3>
+          <For each={b().fills.slice(0, 30)}>
+            {(f) => (
+              <header class="row">
+                <b>
+                  {f.side} {f.symbol}
+                </b>
+                <span>
+                  {f.reason} · {f.latency} ms
+                </span>
+                <span>{f.explanation}</span>
+              </header>
+            )}
+          </For>
+        </Match>
+        <Match when={props.page === "Intelligence"}>
+          <p>
+            Request an advisory DeepAgent analysis of recorded outcomes. Sends
+            selected research and paper trade data to your configured provider.
+            Model charges may apply.
+          </p>
+          <div class="controls">
+            <For each={["Daily", "Post-trade", "Strategy"] as const}>
+              {(kind) => (
+                <button
+                  disabled={!props.state.agentReady || props.pending}
+                  onClick={() => props.send({ type: "report", kind })}
+                >
+                  {kind} review
+                </button>
+              )}
+            </For>
+          </div>
+          <Show when={!props.state.agentReady}>
+            <p>Configure OPENAI_API_KEY in the local .env to enable reviews.</p>
+          </Show>
+          <For each={b().reports}>
+            {(r) => (
+              <article>
+                <b>
+                  {r.kind} · {new Date(r.time).toLocaleString()}
+                </b>
+                <p>{r.text}</p>
+              </article>
+            )}
+          </For>
+        </Match>
+        <Match when={props.page === "Health" && h()}>
+          <div class="pair">
+            <article>
+              <h3>
+                {h().storage} · {h().frames} frames
+              </h3>
+              <p>
+                {h().detail} · {h().retention} day research retention. Local
+                archive capped at 5,000 frames per feed.
+              </p>
+              <p>
+                {h().queue} pending writes · Priority fee estimate{" "}
+                {b().priorityFee ?? 0} lamports
+              </p>
+            </article>
+            <article>
+              <h3>{b().model}</h3>
+              <p>
+                {b().lastBatch?.join(", ") || "No completed batch"} ·{" "}
+                {b().queued ?? 0} waiting · up to {h().batchSize} per batch
+              </p>
+              <p>
+                {b().inferenceMs ?? "—"} ms elapsed · {b().cpuMs ?? "—"} CPU ms
+              </p>
+            </article>
+          </div>
+          <For
+            each={[
+              "Discovery",
+              "Positions",
+              "Watchlist",
+              "Chronos",
+              "Fees",
+              "Replay",
+              "DeepAgent",
+            ]}
+          >
+            {(key) => (
+              <header class="row">
+                <b>{key}</b>
+                <span>
+                  {h().active.includes(key)
+                    ? "Running"
+                    : h().updated[key]
+                      ? clock(h().updated[key])
+                      : "Idle"}
+                </span>
+                <span>
+                  {h().latencies[key] ?? "—"} ms · {h().failures[key] ?? 0}{" "}
+                  failures
+                </span>
+              </header>
+            )}
+          </For>
+          <p>
+            Latest task duration and cumulative errors since launch. Poll
+            periods are targets. Jupiter limits and queued requests can delay
+            updates.
+          </p>
+        </Match>
+      </Switch>
+    </section>
+  );
+}

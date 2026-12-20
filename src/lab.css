@@ -1,0 +1,150 @@
+.outlook {
+  margin-top: 14px;
+  font-size: 13px;
+}
+.outlook summary {
+  cursor: pointer;
+  color: var(--mint);
+  margin-bottom: 12px;
+}
+.sections {
+  margin: 0 0 20px;
+  gap: 26px;
+  padding: 0;
+  scrollbar-width: thin;
+}
+.sections button {
+  height: 44px;
+}
+.tip-wrap {
+  display: inline-flex;
+  vertical-align: middle;
+}
+button.tip {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 100%;
+  padding: 0;
+  border: 1px solid #4e6179;
+  background: #1b2532;
+  color: #aabace;
+  font:
+    600 11px "Segoe UI",
+    sans-serif;
+  cursor: help;
+}
+.tooltip {
+  position: fixed;
+  z-index: 1000;
+  display: block;
+  padding: 12px 14px;
+  width: min(272px, 92vw);
+  background: #263447;
+  color: #f7fafc;
+  text-align: left;
+  font:
+    400 13px/1.5 "Segoe UI",
+    sans-serif;
+  border: 1px solid #47607d;
+  box-shadow: 0 12px 28px #0005;
+  border-radius: 12px;
+  white-space: normal;
+  letter-spacing: normal;
+  pointer-events: none;
+}
+.lab {
+  padding: 24px;
+  display: grid;
+  gap: 18px;
+  margin-bottom: 40px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.lab h3 {
+  margin: 0;
+  font-weight: 590;
+  font-size: 16px;
+}
+.lab p {
+  margin: 0;
+}
+.lab header {
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 13px;
+}
+.lab h2,
+.lab h3 {
+  color: var(--ink);
+}
+.lab .controls {
+  flex-wrap: wrap;
+  align-items: end;
+}
+.lab .row {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 4px;
+  gap: 15px;
+}
+.lab .row span:last-child {
+  max-width: 70%;
+}
+.lab article {
+  background: #10161f;
+  border: 1px solid var(--line);
+  padding: 18px;
+  border-radius: 14px;
+  min-width: 0;
+}
+.lab article p {
+  margin-top: 8px;
+  white-space: pre-line;
+}
+.lab input {
+  display: block;
+  margin-top: 6px;
+}
+.lab label {
+  font-size: 13px;
+  color: var(--muted);
+}
+.lab .scroll {
+  border-radius: 10px;
+  scrollbar-width: thin;
+}
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.headline .danger {
+  margin: 0;
+}
+dialog:has(.fields) {
+  width: min(660px, 96vw);
+  max-height: 92dvh;
+}
+.fields {
+  gap: 12px;
+}
+@media (max-width: 840px) {
+  .pair {
+    grid-template-columns: 1fr;
+  }
+  .lab {
+    padding: 14px;
+  }
+  .headline {
+    flex-wrap: wrap;
+  }
+  .sections {
+    gap: 18px;
+  }
+  .headline .controls {
+    flex-wrap: wrap;
+  }
+  .sections button {
+    height: 38px;
+  }
+}

@@ -16,8 +16,20 @@ const asset = z.object({
   liquidity: z.number().nullish(),
   organicScore: z.number().nullish(),
   icon: z.string().nullish(),
-  firstPool: z.object({ createdAt: z.string() }).nullish(),
-  stats5m: z.object({ priceChange: z.number().nullish() }).nullish(),
+  firstPool: z
+    .object({ createdAt: z.string(), id: z.string().optional() })
+    .nullish(),
+  holderCount: z.number().nullish(),
+  dev: z.string().nullish(),
+  graduatedAt: z.string().nullish(),
+  stats5m: z
+    .object({
+      buyVolume: z.number().nullish(),
+      sellVolume: z.number().nullish(),
+      numOrganicBuyers: z.number().nullish(),
+      priceChange: z.number().nullish(),
+    })
+    .nullish(),
   audit: z
     .object({
       topHoldersPercentage: z.number().nullish(),
@@ -76,42 +88,70 @@ export async function discover(b: Book, single?: string) {
           wrapped,
           ...b.positions.map((p) => address(p.mint)),
           ...(b.watched ?? []).map((m) => address(m)),
+          ...(b.arena?.bots.flatMap((a) =>
+            a.positions.map((p) => address(p.mint)),
+          ) ?? []),
+          ...Object.values(b.registry ?? {})
+            .filter((o) => o.lastRank > Date.now() - 6 * 3600000)
+            .sort((a, b) => b.lastRank - a.lastRank)
+            .sort(
+              (a, c) =>
+                Number(c.lastRank < b.updated) - Number(a.lastRank < b.updated),
+            )
+            .slice(0, 60)
+            .map((o) => address(o.mint)),
         ]),
       ];
-  const [held, organic, trending] = await Promise.all([
-    list("search?query=" + known.join(",")),
-    single ? [] : list("toporganicscore/5m?limit=30").catch(() => []),
-    single ? [] : list("toptrending/5m?limit=30").catch(() => []),
+  b.warnings = [];
+  const feed = async (path: string) =>
+    list(path).catch(() => {
+      b.warnings!.push(path.split("/")[0] + " unavailable");
+      return [];
+    });
+  const [held, organic, trending, recent] = await Promise.all([
+    Promise.all(
+      Array.from({ length: Math.ceil(known.length / 50) }, (_, i) =>
+        list("search?query=" + known.slice(i * 50, i * 50 + 50).join(",")),
+      ),
+    ).then((a) => a.flat()),
+    single ? [] : feed("toporganicscore/5m?limit=30"),
+    single ? [] : feed("toptrending/5m?limit=30"),
+    single ? [] : feed("recent").then((rows) => rows.slice(0, 12)),
   ]);
   const sol = held.find((a) => a.id === wrapped)?.usdPrice;
   if (!sol) throw Error("Missing SOL price");
   const rows = [
     ...new Map(
-      [...organic, ...trending, ...held].map((r) => [r.id, r]),
+      [...organic, ...trending, ...recent, ...held].map((r) => [r.id, r]),
     ).values(),
   ].filter((r) => r.id !== wrapped && (!single || r.id === single));
   if (single && !rows.length)
     throw Error("No Jupiter price for this exact mainnet mint.");
   if (!rows.length) throw Error("No priced assets returned");
-  const accounts = await rpc
-    .getMultipleAccounts(
-      rows.map((r) => address(r.id)),
-      { encoding: "jsonParsed", commitment: "confirmed" },
-    )
-    .send({ abortSignal: AbortSignal.timeout(8000) })
-    .catch(() => null);
-  b.slot = accounts ? Number(accounts.context.slot) : undefined;
+  const chunks = await Promise.all(
+    Array.from({ length: Math.ceil(rows.length / 100) }, (_, i) =>
+      rpc
+        .getMultipleAccounts(
+          rows.slice(i * 100, i * 100 + 100).map((r) => address(r.id)),
+          { encoding: "jsonParsed", commitment: "confirmed" },
+        )
+        .send({ abortSignal: AbortSignal.timeout(8000) })
+        .catch(() => null),
+    ),
+  );
+  if (chunks.some((c) => !c)) b.warnings.push("RPC verification incomplete");
+  b.slot = chunks[0] ? Number(chunks[0].context.slot) : undefined;
   const tokens = rows.map((r, i) => {
     const flags: string[] = [];
-    const data = accounts?.value[i]?.data;
+    const data = chunks[Math.floor(i / 100)]?.value[i % 100]?.data;
     const parsed = z
       .object({
         program: z.enum(["spl-token", "spl-token-2022"]),
         parsed: z.object({
           type: z.literal("mint"),
           info: z.object({
-            mintAuthority: z.null(),
-            freezeAuthority: z.null(),
+            mintAuthority: z.string().nullable(),
+            freezeAuthority: z.string().nullable(),
             isInitialized: z.literal(true),
             decimals: z.coerce.number(),
             extensions: z.array(z.unknown()).optional(),
@@ -121,14 +161,38 @@ export async function discover(b: Book, single?: string) {
       .safeParse(data);
     if (!parsed.success || parsed.data.parsed.info.decimals !== r.decimals)
       flags.push("Mint permissions or metadata unverified");
-    else if (parsed.data.parsed.info.extensions?.length)
-      flags.push("Token extensions require review");
+    else {
+      const info = parsed.data.parsed.info;
+      if (info.mintAuthority) flags.push("Mint authority active");
+      if (info.freezeAuthority) flags.push("Freeze authority active");
+      for (const ext of info.extensions ?? []) {
+        const type = z.object({ extension: z.string() }).safeParse(ext);
+        const name = type.success ? type.data.extension : "unknown";
+        if (!["metadataPointer", "tokenMetadata"].includes(name))
+          flags.push("Review extension · " + name);
+      }
+    }
+    const volume = (r.stats5m?.buyVolume ?? 0) + (r.stats5m?.sellVolume ?? 0);
     if (r.audit?.isSus) flags.push("Jupiter warning");
     if ((r.audit?.topHoldersPercentage ?? 100) > 45)
       flags.push("High or unknown concentration");
     return {
       mint: r.id,
+      creator: r.dev ?? undefined,
+      pool: r.firstPool?.id,
+      graduated: r.graduatedAt ?? undefined,
+      holders: r.holderCount ?? undefined,
+      concentration: r.audit?.topHoldersPercentage ?? undefined,
+      solUsd: sol,
+      volume: r.stats5m ? volume : undefined,
+      pressure: volume ? (r.stats5m?.buyVolume ?? 0) / volume : undefined,
+      buyers: r.stats5m?.numOrganicBuyers ?? undefined,
       discovery: [
+        ...(recent.some((o) => o.id === r.id) ? ["Recent"] : []),
+        ...(r.graduatedAt && Date.now() - Date.parse(r.graduatedAt) < 86400000
+          ? ["Graduated"]
+          : []),
+        ...(b.watched?.includes(r.id) ? ["Pinned"] : []),
         ...(organic.some((o) => o.id === r.id) ? ["Organic"] : []),
         ...(trending.some((o) => o.id === r.id) ? ["Trending"] : []),
       ],
@@ -229,6 +293,11 @@ export function sandbox(tick: number) {
           0.06 * Math.sin(n / 16 + i));
       return {
         symbol,
+        volume: 100000 * (1 + 0.5 * Math.sin(tick / 3 + i)),
+        pressure: 0.5 + 0.18 * Math.cos(tick / 5 + i),
+        solUsd: 150,
+        holders: 1000 + tick,
+        buyers: 50,
         name: symbol + " demo",
         mint: "demo-" + i,
         decimals: 6,
@@ -241,4 +310,30 @@ export function sandbox(tick: number) {
       };
     }),
   );
+}
+export async function marks(mints: string[]) {
+  const rows = await list(
+    "search?query=" + [wrapped, ...mints.slice(0, 49)].join(","),
+  );
+  const sol = rows.find((t) => t.id === wrapped)?.usdPrice;
+  if (!sol) throw Error("SOL mark unavailable");
+  return new Map(
+    rows.map((r) => [
+      String(r.id),
+      {
+        price: r.usdPrice / sol,
+        liquidity: r.liquidity ?? 0,
+        seen: Date.now(),
+      },
+    ]),
+  );
+}
+export async function networkFee() {
+  const samples = await rpc
+    .getRecentPrioritizationFees()
+    .send({ abortSignal: AbortSignal.timeout(3500) });
+  const fees = samples
+    .map((s) => Number(s.prioritizationFee))
+    .sort((a, b) => a - b);
+  return 5000 + Math.ceil((fees[Math.floor(fees.length * 0.75)] ?? 0) * 0.25);
 }

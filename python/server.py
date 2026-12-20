@@ -18,7 +18,9 @@ import torch
 import uvicorn
 import logging
 from typing import Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
+from threading import Lock
+from time import process_time, perf_counter
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ app = FastAPI(title="Chronos-2-small Trading Service")
 # ── Model ─────────────────────────────────────────────────────────────────────
 
 pipeline = None
+inference_lock = Lock()
 
 
 @app.on_event("startup")
@@ -57,8 +60,13 @@ class ForecastRequest(BaseModel):
     liquidity_history: Optional[list[float]] = None  # USD liquidity per candle
     volume_history: Optional[list[float]] = None  # volume per candle
     buy_pressure: Optional[list[float]] = None  # buy/sell ratio per candle
+    holder_history: Optional[list[float]] = None
+    buyer_history: Optional[list[float]] = None
+    sol_history: Optional[list[float]] = None
+    volatility_history: Optional[list[float]] = None
+    acceleration_history: Optional[list[float]] = None
 
-    prediction_length: int = Field(default=3, ge=1, le=24)
+    prediction_length: int = Field(default=3, ge=1, le=60)
     candle_seconds: int = Field(default=60, ge=1, le=3600)
 
 
@@ -93,7 +101,7 @@ def _align(arr: Optional[list[float]], length: int) -> Optional[list[float]]:
 
 def _build_context_df(req: ForecastRequest):
     n = len(req.prices)
-    end = datetime.utcnow().replace(microsecond=0)
+    end = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     ts = pd.date_range(end=end, periods=n, freq=f"{req.candle_seconds}s")
 
     df = pd.DataFrame(
@@ -110,6 +118,11 @@ def _build_context_df(req: ForecastRequest):
         ("liquidity", req.liquidity_history),
         ("volume", req.volume_history),
         ("buy_pressure", req.buy_pressure),
+        ("holders", req.holder_history),
+        ("buyers", req.buyer_history),
+        ("sol", req.sol_history),
+        ("volatility", req.volatility_history),
+        ("acceleration", req.acceleration_history),
     ]:
         aligned = _align(arr, n)
         if aligned is not None:
@@ -120,6 +133,37 @@ def _build_context_df(req: ForecastRequest):
 
 
 # ── Forecast ──────────────────────────────────────────────────────────────────
+
+class BatchRequest(BaseModel):
+    items: list[ForecastRequest] = Field(min_length=1, max_length=12)
+
+
+@app.post("/batch")
+def batch(req: BatchRequest):
+    if pipeline is None:
+        raise HTTPException(503, "Model is loading")
+    if len({item.token for item in req.items}) != len(req.items):
+        raise HTTPException(422, "Duplicate mint")
+    prepared = [_build_context_df(item) for item in req.items]
+    common = set.intersection(*(set(names) for _, names in prepared))
+    columns = ["item_id", "timestamp", "target", *sorted(common)]
+    context = pd.concat([df[columns] for df, _ in prepared], ignore_index=True)
+    start, cpu = perf_counter(), process_time()
+    with inference_lock:
+        output = pipeline.predict_df(
+            context, prediction_length=max(item.prediction_length for item in req.items),
+            quantile_levels=[0.1, 0.5, 0.9], id_column="item_id",
+            timestamp_column="timestamp", target="target", cross_learning=False,
+        )
+    results = {}
+    for key, group in output.groupby("item_id"):
+        results[str(key)] = [
+            {"low": float(row["0.1"]), "median": float(row["0.5"]), "high": float(row["0.9"])}
+            for _, row in group.sort_values("timestamp").iterrows()
+        ]
+    return {"results": results, "features": sorted(common),
+            "inferenceMs": round(1000 * (perf_counter() - start)),
+            "cpuMs": round(1000 * (process_time() - cpu))}
 
 
 @app.post("/forecast", response_model=ForecastResponse)
@@ -142,14 +186,12 @@ def forecast(req: ForecastRequest):
         context_df, covariates_used = _build_context_df(req)
 
         # predict_df returns columns: item_id, timestamp, mean, 0.1, 0.5, 0.9 ...
-        pred_df = pipeline.predict_df(
-            context_df,
-            prediction_length=req.prediction_length,
-            quantile_levels=[0.1, 0.5, 0.9],
-            id_column="item_id",
-            timestamp_column="timestamp",
-            target="target",
-        )
+        with inference_lock:
+            pred_df = pipeline.predict_df(
+                context_df, prediction_length=req.prediction_length,
+                quantile_levels=[0.1, 0.5, 0.9], id_column="item_id",
+                timestamp_column="timestamp", target="target",
+            )
 
         rows = pred_df.sort_values("timestamp")
         forecasts = [
