@@ -203,6 +203,7 @@ export function absorb(b: Book, latest: Token[], now: number): Frame {
       },
     ];
     b.history[t.mint] = points;
+    t.priorSamples = history.length;
     classify(b, t, points, now);
     for (const f of b.forecasts) {
       if (f.mint !== t.mint || f.time < points[0].time) continue;

@@ -45,15 +45,22 @@ export function controls(b: Ledger, r: Rules, now: number, v: number) {
           : "";
   return b.halted;
 }
-export function budget(b: Ledger, r: Rules, v: number, t: Token) {
+function limits(b: Ledger, r: Rules, v: number, t: Token) {
   const risk = (v * r.riskPct) / (r.stop + (2 * r.slippageBps) / 100);
   const room = (v * r.exposure) / 100 - (v - b.cash / SOL);
   const depth = (t.liquidity / (t.solUsd || 150)) * 0.005;
+  return {
+    "Order size": r.size,
+    "Risk budget": risk,
+    "Exposure limit": room,
+    "Pool liquidity": depth,
+    "Available cash": (b.cash - r.feeLamports) / SOL,
+  };
+}
+export function budget(b: Ledger, r: Rules, v: number, t: Token) {
   return Math.max(
     0,
-    Math.floor(
-      Math.min(r.size, risk, room, depth, (b.cash - r.feeLamports) / SOL) * SOL,
-    ),
+    Math.floor(Math.min(...Object.values(limits(b, r, v, t))) * SOL),
   );
 }
 export function qualify(
@@ -76,7 +83,10 @@ export function qualify(
   if (strategy === "Momentum") return momentum ? "" : "Momentum outside 2–15%";
   if (strategy === "Second pump")
     return t.stage === "Breakout" ? "" : "Awaiting second breakout";
-  if (!f) return "No timely forecast";
+  if (!f)
+    return t.priorSamples !== undefined && t.priorSamples < 15
+      ? "Fewer than 15 prior samples"
+      : "No timely forecast";
   if (strategy === "Chronos + RSI")
     return f.signal === "Buy" ? "" : "RSI and forecast disagree";
   if (f.median <= t.price * 1.02) return "Median below entry hurdle";
@@ -230,6 +240,61 @@ export function fails(t: Token, time: number, pct: number) {
   for (const c of n) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return (h >>> 0) % 10000 < pct * 100;
 }
+function countReason(
+  b: Bot,
+  kind: "skipped" | "failed",
+  reason: string,
+  time: number,
+  example?: string,
+) {
+  const buckets = ((b.breakdown ??= {})[kind] ??= {});
+  buckets[reason] = { count: (buckets[reason]?.count ?? 0) + 1, time, example };
+  b[kind]++;
+}
+
+function groupReason(reason: string) {
+  if (reason.startsWith("Shared identity")) return "Shared token identity";
+  if (reason.startsWith("Review extension"))
+    return "Token extension requires review";
+  return reason;
+}
+
+// Attribute one skip per cycle to the furthest gate reached by any candidate.
+function skipReason(
+  b: Bot,
+  r: Rules,
+  rejections: { token: Token; reason: string }[],
+) {
+  if (b.halted) return b.halted;
+  if (b.positions.length >= r.maxPositions) return "Position cap";
+  const groups = new Map<string, number>();
+  let best = -1;
+  for (const { token, reason } of rejections) {
+    const stage = token.flags.length
+      ? 0
+      : reason === "Outside rankings"
+        ? 1
+        : ["Already held", "Cooldown"].includes(reason)
+          ? 2
+          : ["Fewer than 15 prior samples", "No timely forecast"].includes(
+                reason,
+              )
+            ? 3
+            : 4;
+    if (stage < best) continue;
+    if (stage > best) {
+      groups.clear();
+      best = stage;
+    }
+    const key = groupReason(reason);
+    groups.set(key, (groups.get(key) ?? 0) + 1);
+  }
+  return (
+    [...groups].sort(([a, x], [b, y]) => y - x || a.localeCompare(b))[0]?.[0] ??
+    "No fresh market prices"
+  );
+}
+
 export function advance(a: Arena, frame: Frame, costs = 1) {
   const { tokens, time, forecasts } = frame,
     r = a.rules;
@@ -261,15 +326,27 @@ export function advance(a: Arena, frame: Frame, costs = 1) {
       const units = p
         ? amount
         : BigInt(Math.floor((size * haircut * 10 ** t.decimals) / t.price));
-      if (
-        fails(t, time, r.failurePct) ||
-        haircut <= 0 ||
-        proceeds <= 0 ||
-        (!p && (proceeds > b.cash || amount < 100000n)) ||
-        units <= 0n
-      ) {
-        b.failed++;
-        b.reason = "Simulation rejected · " + t.symbol;
+      let failure = "";
+      if (fails(t, time, r.failurePct)) failure = "Simulated execution failure";
+      else if (haircut <= 0) failure = "Execution costs exceed output";
+      else if (proceeds <= 0) failure = "Sale proceeds below fees";
+      else if (!p && proceeds > b.cash)
+        failure = "Insufficient cash after fees";
+      else if (!p && amount < 100000n) {
+        const smallest = Object.entries(limits(b, r, before, t)).sort(
+          (a, c) => a[1] - c[1],
+        )[0][0];
+        failure = smallest + " below minimum order";
+      } else if (units <= 0n) failure = "Output rounds to zero";
+      if (failure) {
+        countReason(
+          b,
+          "failed",
+          failure,
+          time,
+          (p ? "Sell " : "Buy ") + t.symbol,
+        );
+        b.reason = failure + " · " + t.symbol;
         return;
       }
       settle(
@@ -301,24 +378,37 @@ export function advance(a: Arena, frame: Frame, costs = 1) {
       time - pending.time <= frame.cadence * 1.5
     ) {
       const t = ordered.find((t) => t.mint === pending.mint);
-      if (t && !qualify(b, t, r, time, "Control")) simulate(t, pending.reason);
-      else b.failed++;
+      const rejection = t
+        ? qualify(b, t, r, time, "Control")
+        : "Price missing or stale";
+      if (t && !rejection) simulate(t, pending.reason);
+      else
+        countReason(
+          b,
+          "failed",
+          "Queued buy · " + groupReason(rejection),
+          time,
+          "Buy " + (t?.symbol ?? pending.mint.slice(0, 8) + "…"),
+        );
     }
     const v = equity(b, tokens);
     if (!missing) controls(b, r, time, v);
     if (missing) b.reason = "Missing position price · entries frozen";
     else {
-      const picks = ordered.filter(
-        (t) => !qualify(b, t, r, time, b.strategy, signals.get(t.mint)),
-      );
+      const rejections: { token: Token; reason: string }[] = [];
+      const picks = ordered.filter((t) => {
+        const reason = qualify(b, t, r, time, b.strategy, signals.get(t.mint));
+        if (reason) rejections.push({ token: t, reason });
+        return !reason;
+      });
       if (b.strategy !== "Control") picks.sort((x, y) => y.organic - x.organic);
       if (picks.length) {
         b.pending = { mint: picks[0].mint, time, reason: b.strategy };
         b.reason = "Queued · " + picks[0].symbol;
       } else {
-        b.skipped++;
-        if (b.fills[0]?.time !== time)
-          b.reason = b.halted || "No qualifying entry";
+        const reason = skipReason(b, r, rejections);
+        countReason(b, "skipped", reason, time);
+        if (b.fills[0]?.time !== time) b.reason = reason;
       }
     }
     b.equity.push({ time, value: missing ? b.equity.at(-1)!.value : v });

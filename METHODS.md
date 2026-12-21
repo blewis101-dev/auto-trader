@@ -39,6 +39,10 @@ Position size is the smallest of the configured order cap, stop-risk budget, ava
 
 ## Inference and evaluation
 
+### Reading the Arena counters
+
+Click a Skips or Fails count in Arena or Replay. Each strategy retains counts by reason and the most recent example per reason. Earlier checkpoints contain totals only. A skipped cycle records one primary reason. Portfolio risk and position limits take priority, then the most common blocker at the furthest stage reached (screening, ranking, position and cooldown, forecast availability, strategy conditions). Ties use alphabetical order. Failures count each simulated execution rejection or queued buy that fails revalidation. A missing open position mark freezes the entry cycle. Pending entries cancelled by pause, expiry or a portfolio halt do not count as execution failures.
+
 The scheduler prioritizes age since last inference, open positions, pinned assets, breakout status and organic score. Automatic inference requires 15 continuous observations. The latest 120 are retained per active mint. Manual requests may backfill from an active GeckoTerminal token/SOL pool. At most two consecutive empty bars can carry forward a prior close. Stale, incompatible and discontinuous histories are rejected. Observations are modeled at regular intervals even if the server clock introduces jitter.
 
 The Python service processes several independent series per call without cross-learning. Optional covariates include rolling volume, price change magnitude, volume acceleration, buyers, pressure, liquidity, holders, RSI and SOL reference price. Only complete features shared by the entire batch enter the model. These are past measurements. Additional features can degrade results.

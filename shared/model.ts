@@ -62,6 +62,7 @@ export const command = z.discriminatedUnion("type", [
 ]);
 export type Command = z.infer<typeof command>;
 export interface Token {
+  priorSamples?: number;
   art?: string;
   pool?: string;
   volume?: number;
@@ -178,6 +179,12 @@ export interface Ledger {
   consecutive?: number;
 }
 export interface Bot extends Ledger {
+  breakdown?: Partial<
+    Record<
+      "skipped" | "failed",
+      Record<string, { count: number; time: number; example?: string }>
+    >
+  >;
   metrics?: ReturnType<typeof import("./research").performanceOf>;
   strategy: Strategy;
   reason: string;

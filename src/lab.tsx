@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, Switch, Match } from "solid-js";
 import {
   horizons,
   type Arena,
+  type Bot,
   type Snapshot,
   type Command,
   type Replay,
@@ -36,8 +37,88 @@ const fmt = (v: number | null, d = 2) =>
   v != null && Number.isFinite(v) ? num(v, d) : "—";
 const pct = (v: number | null) =>
   v != null && Number.isFinite(v) ? fmt(v, 1) + "%" : "—";
+type Counter = "skipped" | "failed";
+function Breakdown(props: { bot: Bot; kind: Counter; close: () => void }) {
+  const total = () => props.bot[props.kind];
+  const skips = () => props.kind === "skipped";
+  const rows = createMemo(() => {
+    const rows = Object.entries(props.bot.breakdown?.[props.kind] ?? {})
+      .map(([reason, details]) => ({ reason, ...details }))
+      .sort((a, b) => b.count - a.count);
+    const prior = total() - rows.reduce((n, row) => n + row.count, 0);
+    if (prior > 0)
+      rows.push({ reason: "Before tracking began", count: prior, time: 0 });
+    return rows;
+  });
+  return (
+    <dialog
+      class="breakdown"
+      aria-labelledby="reason-title"
+      ref={(el) =>
+        queueMicrotask(() => {
+          if (el.isConnected) el.showModal();
+        })
+      }
+      onClose={props.close}
+    >
+      <header>
+        <div>
+          <span>{props.bot.strategy}</span>
+          <h2 id="reason-title">
+            {total().toLocaleString()}{" "}
+            {skips() ? "skipped cycles" : "failed orders"}
+          </h2>
+        </div>
+        <button onClick={props.close}>Close</button>
+      </header>
+      <p>
+        {skips()
+          ? "One reason per cycle without a new entry. If several checks blocked candidates, the most common reason at the furthest stage reached is shown."
+          : "Each rejected simulated order counts once. A failed order and a skipped entry can occur in the same cycle."}
+      </p>
+      <For
+        each={rows()}
+        fallback={
+          <p>No {skips() ? "skips" : "failures"} recorded for this strategy.</p>
+        }
+      >
+        {(row) => (
+          <div class="bucket">
+            <header>
+              <b>{row.reason}</b>
+              <span>
+                {row.count.toLocaleString()} ·{" "}
+                {pct((100 * row.count) / total())}
+              </span>
+            </header>
+            <div class="track">
+              <div
+                style={{
+                  width: (100 * row.count) / total() + "%",
+                  "background-color": row.time
+                    ? skips()
+                      ? "#ffc467"
+                      : "var(--red)"
+                    : "var(--muted)",
+                }}
+              />
+            </div>
+            <span>
+              {row.time
+                ? "Latest · " +
+                  new Date(row.time).toLocaleString() +
+                  (row.example ? " · " + row.example : "")
+                : "Only the total was saved for these earlier events."}
+            </span>
+          </div>
+        )}
+      </For>
+    </dialog>
+  );
+}
 function Ranking(props: { arena: Arena }) {
   const [which, pick] = createSignal("Momentum");
+  const [counter, show] = createSignal<Counter>();
   const active = () => props.arena.bots.find((b) => b.strategy === which())!;
   return (
     <>
@@ -67,7 +148,14 @@ function Ranking(props: { arena: Arena }) {
                 Risk ratio{" "}
                 <Help text="Mean divided by standard deviation of sampled equity returns. Unannualized. Compare only equal observation windows." />
               </th>
-              <th>Skip / fail</th>
+              <th>
+                Skips{" "}
+                <Help text="Cycles without a qualifying new entry. Select a count for the primary reasons." />
+              </th>
+              <th>
+                Fails{" "}
+                <Help text="Rejected simulated orders. Select a count for the execution breakdown." />
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -93,9 +181,34 @@ function Ranking(props: { arena: Arena }) {
                     <td>{fmt(metrics().fees, 6)}</td>
                     <td>{fmt(metrics().minutes, 1)}</td>
                     <td>{fmt(metrics().ratio, 3)}</td>
-                    <td>
-                      {b.skipped} / {b.failed}
-                    </td>
+                    <For each={["skipped", "failed"] as const}>
+                      {(kind) => (
+                        <td>
+                          <button
+                            class="reason-count"
+                            classList={{
+                              failure: kind === "failed" && b.failed > 0,
+                            }}
+                            aria-label={
+                              b.strategy +
+                              " · " +
+                              b[kind] +
+                              " " +
+                              kind +
+                              " · view reasons"
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              pick(b.strategy);
+                              show(kind);
+                            }}
+                          >
+                            {b[kind].toLocaleString()}{" "}
+                            <span aria-hidden="true">›</span>
+                          </button>
+                        </td>
+                      )}
+                    </For>
                   </tr>
                 );
               }}
@@ -103,6 +216,15 @@ function Ranking(props: { arena: Arena }) {
           </tbody>
         </table>
       </div>
+      <Show when={counter()}>
+        {(kind) => (
+          <Breakdown
+            bot={active()}
+            kind={kind()}
+            close={() => show(undefined)}
+          />
+        )}
+      </Show>
       <div class="pair">
         <article>
           <header>
