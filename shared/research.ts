@@ -67,6 +67,12 @@ export function forecastQuality(forecasts: Forecast[], horizon: number) {
   };
 }
 export const describe: Record<Bot["strategy"], string> = {
+  Quantitative:
+    "Ranks screened predictions by upside after estimated costs, downside, forecast history, liquidity and order flow. Requires a score of 55 out of 100.",
+  "AI-assisted":
+    "Uses the quantitative shortlist. OpenRouter specialists can veto or reorder up to three candidates. Only a timely review can pass a queued paper entry. No key means no new entries.",
+  Adaptive:
+    "Selects a strategy using market breadth, volatility and past closed trades. Ranks qualifying tokens by the quantitative score and sits out defensive markets.",
   Momentum:
     "Enters on a 2–15% move over five minutes, or five synthetic steps.",
   Chronos: "Requires a median over +2% and the lower quantile above the stop.",

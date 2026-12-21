@@ -19,7 +19,7 @@ The active registry compares normalized names and tickers, shared image URLs, to
 
 ## Strategies and controls
 
-All seven portfolios have the same starting balance and limits. They use the latest available frame in timestamp order.
+All ten portfolios have the same starting balance and limits. They use observations in timestamp order. Compare only overlapping periods when portfolios joined at different times.
 
 | Strategy | Entry condition |
 | --- | --- |
@@ -30,6 +30,15 @@ All seven portfolios have the same starting balance and limits. They use the lat
 | Chronos + Volume | Chronos with at least 1.15 times the earlier rolling volume |
 | Combined | Chronos and volume with at least 55% buy pressure plus momentum or a breakout |
 | Control | Lexicographically first eligible mint with no price signal |
+| Quantitative | Fresh forecast, lower bound within stop, upside above estimated round-trip costs and score at least 55 |
+| AI-assisted | Quantitative shortlist plus timely specialist review on mainnet |
+| Adaptive | Regime-dependent selection among the original signal rules, with score-based ordering |
+
+Quantitative assigns 30 points to projected upside after estimated costs (full points at 5%), 15 to distance from the downside limit, 15 to historical directional accuracy, 10 each to liquidity ($500k), organic score (100), buying pressure (100%) and volume ratio (2×). Contributions are capped. Direction uses up to 30 previously resolved automatic forecasts per mint plus two prior successes and two misses. Older frames without this history start neutral. The cost estimate uses the order cap, two swap fees, slippage, depth impact and fixed fees. It is a filter, not a fill quote or calibrated probability.
+
+Adaptive skips entries below 30% positive breadth among screened ranked tokens. With fewer than three tokens it uses the mixed regime. Mean short-window volatility at least 3% selects speculative conditions. Otherwise at least 60% positive breadth selects rising conditions. Rising compares Momentum, Combined and Chronos + Volume. Speculative substitutes Second pump for Momentum. Mixed compares Chronos, Chronos + RSI and Second pump. Ranking uses the sum of each original portfolio's last 20 realized SOL outcomes divided by the number of closes plus five, before the current frame. List order breaks ties. The chosen rule drives entries. Common portfolio exits still apply.
+
+AI-assisted queues up to three qualifying candidates. Four DeepAgent specialists assess regime, identity, forecast and risk in parallel. Any veto removes the candidate. A ranking specialist can select one survivor or abstain. Intelligence offers a separate post-trade specialist on demand. Reviews run outside the scan and must match the queued sample, arrive by the next decision and pass ordinary execution checks. Unavailable, malformed and late responses cannot substitute a local pick. Disabling reviews leaves exit logic active. Replay only uses recorded review windows and responses, makes no API calls and cannot reconstruct unreviewed alternatives. Review cooldowns and API availability change the opportunity set. Portfolio returns exclude provider charges.
 
 The desk takes at most one new entry per scan. Orders use a quote-only Jupiter request without a taker. The estimated fee is the higher of the configured floor and 5,000 lamports plus a priority estimate using the 75th percentile of recent fees and an assumed 250,000 compute units. Quotes can fail. Synthetic desk fills use a simplified reserve curve and assumed $150 SOL. Simulation does not reproduce inclusion, rent, MEV, exact token fees or partial on-chain execution.
 

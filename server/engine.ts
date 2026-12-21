@@ -159,7 +159,12 @@ export async function exits(b: Book, fee: number, cancelled: () => boolean) {
   }
   return ok;
 }
-export function absorb(b: Book, latest: Token[], now: number): Frame {
+export function absorb(
+  b: Book,
+  latest: Token[],
+  now: number,
+  ai?: Frame["ai"],
+): Frame {
   const cadence = interval(b.mode);
   const retained = new Set([
     ...(b.watched ?? []),
@@ -210,6 +215,22 @@ export function absorb(b: Book, latest: Token[], now: number): Frame {
       if (f.time === history.at(-1)?.time && (f.generated ?? 0) <= now) {
         // Replay sees only information that was known before the decision.
         const { inputs, actual, observed, outlook, ...prediction } = f;
+        const prior = b.forecasts
+          .filter(
+            (o) =>
+              o.mint === t.mint &&
+              o.time < f.time &&
+              o.actual !== undefined &&
+              o.manual === false,
+          )
+          .slice(0, 30);
+        prediction.reliability = {
+          resolved: prior.length,
+          correct: prior.filter(
+            (o) =>
+              Math.sign(o.median - o.start) === Math.sign(o.actual! - o.start),
+          ).length,
+        };
         available.push(prediction);
       }
       observe(f, points);
@@ -227,13 +248,22 @@ export function absorb(b: Book, latest: Token[], now: number): Frame {
   b.tick++;
   b.message = b.warnings?.join(" · ") ?? "";
   const frame = {
+    ai,
     time: now,
     mode: b.mode,
     tokens: b.tokens,
     forecasts: available,
     cadence,
   };
-  if (b.arena?.enabled) advance(b.arena, frame);
+  if (b.arena?.enabled) {
+    advance(b.arena, frame);
+    if (
+      b.arena.bots.some((bot) => bot.strategy === "AI-assisted" && bot.pending)
+    ) {
+      b.arena.requested = now;
+      b.arena.reviews = (b.arena.reviews ?? 0) + 1;
+    }
+  }
   return frame;
 }
 export async function automate(

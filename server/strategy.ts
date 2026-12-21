@@ -1,5 +1,5 @@
 import {
-  strategies,
+  arenaStrategies,
   SOL,
   mark,
   type Bot,
@@ -14,6 +14,7 @@ import {
   type Fill,
   type Replay,
 } from "../shared/model";
+import { marketRegime, adaptiveChoice, opportunity } from "./opportunities";
 
 export const ranked = (t: Token) =>
   t.discovery?.some((s) => s === "Organic" || s === "Trending");
@@ -220,7 +221,8 @@ export function createArena(
     enabled: false,
     ticks: 0,
     rules: { ...rules },
-    bots: strategies.map((strategy) => ({
+    bots: arenaStrategies.map((strategy) => ({
+      joined: time,
       strategy,
       initial,
       cash: Math.round(initial * SOL),
@@ -232,6 +234,11 @@ export function createArena(
       failed: 0,
     })),
   };
+}
+export function upgradeArena(a: Arena, time = Date.now()) {
+  const fresh = createArena(a.bots[0].initial, a.rules, time);
+  for (const bot of fresh.bots)
+    if (!a.bots.some((b) => b.strategy === bot.strategy)) a.bots.push(bot);
 }
 // Same deterministic execution stress for every portfolio at a given time and mint.
 export function fails(t: Token, time: number, pct: number) {
@@ -303,8 +310,33 @@ export function advance(a: Arena, frame: Frame, costs = 1) {
     .filter((t) => time - t.seen < frame.cadence * 1.5 && t.seen > 0)
     .sort((x, y) => x.mint.localeCompare(y.mint));
   const signals = new Map(forecasts.map((f) => [f.mint, f]));
+  const regime = (a.regime = marketRegime(ordered));
+  // Use only previously closed trades, before any portfolio processes the current frame.
+  const adaptive = adaptiveChoice(a, regime);
+  const scores = new Map(
+    ordered.map((t) => [t.mint, opportunity(t, signals.get(t.mint), r, costs)]),
+  );
   a.ticks++;
   for (const b of a.bots) {
+    const ai = b.strategy === "AI-assisted";
+    const quant = b.strategy === "Quantitative" || ai;
+    const dynamic = b.strategy === "Adaptive";
+    const basis: Strategy =
+      b.strategy === "Adaptive"
+        ? adaptive.strategy
+        : b.strategy === "AI-assisted" || b.strategy === "Quantitative"
+          ? "Control"
+          : b.strategy;
+    if (dynamic)
+      b.basis =
+        regime === "Defensive"
+          ? "Defensive market · no new entries"
+          : regime +
+            " · " +
+            adaptive.strategy +
+            " · " +
+            adaptive.n +
+            " prior closes";
     const missing = b.positions.some(
       (p) => !ordered.some((t) => t.mint === p.mint),
     );
@@ -369,8 +401,36 @@ export function advance(a: Arena, frame: Frame, costs = 1) {
       const reason = exitSignal(p, t, r, time, signals.get(t.mint));
       if (reason) simulate(t, reason, p);
     }
-    const pending = b.pending;
+    let pending = b.pending;
+    let reviewSkip = "";
+    if (ai && pending) {
+      const review = frame.ai?.advisory;
+      const match =
+        review &&
+        !review.incomplete &&
+        review.origin === pending.time &&
+        review.completed >= review.origin &&
+        review.completed <= time &&
+        b.shortlist?.find((s) => s.mint === review.selected);
+      if (match)
+        pending = {
+          ...pending,
+          mint: match.mint,
+          reason: "AI-assisted · " + match.score,
+        };
+      else {
+        reviewSkip = !review
+          ? "Review missing or late"
+          : review.incomplete
+            ? "Review unavailable"
+            : !review.selected
+              ? "Agent veto"
+              : "Review mismatch";
+        pending = undefined;
+      }
+    }
     b.pending = undefined;
+    b.shortlist = undefined;
     if (
       pending &&
       !missing &&
@@ -394,19 +454,46 @@ export function advance(a: Arena, frame: Frame, costs = 1) {
     const v = equity(b, tokens);
     if (!missing) controls(b, r, time, v);
     if (missing) b.reason = "Missing position price · entries frozen";
-    else {
+    else if (ai && frame.ai?.status !== "Ready") {
+      b.basis = frame.ai?.status ?? "No archived AI review window";
+      if (reviewSkip) countReason(b, "skipped", reviewSkip, time);
+      if (b.fills[0]?.time !== time) b.reason = reviewSkip || b.basis;
+    } else if (dynamic && regime === "Defensive") {
+      b.reason = "Defensive market";
+      countReason(b, "skipped", b.reason, time);
+    } else {
+      if (ai) b.basis = "OpenRouter · shortlist review";
       const rejections: { token: Token; reason: string }[] = [];
       const picks = ordered.filter((t) => {
-        const reason = qualify(b, t, r, time, b.strategy, signals.get(t.mint));
+        const f = signals.get(t.mint);
+        let reason = qualify(b, t, r, time, basis, f);
+        if (!reason && quant) {
+          const s = scores.get(t.mint)!;
+          if (!f) reason = "No timely forecast";
+          else if (s.downside >= r.stop) reason = "Downside exceeds stop";
+          else if (s.upside <= s.cost) reason = "Upside below estimated costs";
+          else if (s.score < 55) reason = "Score below 55";
+        }
         if (reason) rejections.push({ token: t, reason });
         return !reason;
       });
-      if (b.strategy !== "Control") picks.sort((x, y) => y.organic - x.organic);
+      if (quant || dynamic) {
+        picks.sort(
+          (x, y) => scores.get(y.mint)!.score - scores.get(x.mint)!.score,
+        );
+        b.shortlist = picks.slice(0, 3).map((t) => scores.get(t.mint)!);
+      } else if (b.strategy !== "Control")
+        picks.sort((x, y) => y.organic - x.organic);
       if (picks.length) {
-        b.pending = { mint: picks[0].mint, time, reason: b.strategy };
-        b.reason = "Queued · " + picks[0].symbol;
+        const reason = dynamic
+          ? "Adaptive · " + basis
+          : quant
+            ? b.strategy + " · " + scores.get(picks[0].mint)!.score
+            : b.strategy;
+        b.pending = { mint: picks[0].mint, time, reason };
+        b.reason = (ai ? "Under review · " : "Queued · ") + picks[0].symbol;
       } else {
-        const reason = skipReason(b, r, rejections);
+        const reason = reviewSkip || skipReason(b, r, rejections);
         countReason(b, "skipped", reason, time);
         if (b.fills[0]?.time !== time) b.reason = reason;
       }

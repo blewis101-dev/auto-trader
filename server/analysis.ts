@@ -11,6 +11,7 @@ import { source } from "./strategy";
 import { pricesFor } from "./coverage";
 import { rsi8, reportSignal } from "../shared/indicators";
 import { performanceOf } from "../shared/research";
+import { canReview, createReviewer } from "./agents";
 export const batchSize = Math.max(
   1,
   Math.min(12, parseInt(process.env.CHRONOS_BATCH_SIZE ?? "4") || 4),
@@ -120,22 +121,13 @@ export async function forecastBatch(b: Book, tokens: Token[], manual: boolean) {
 }
 export async function review(book: Book, mint: string, kind?: string) {
   const t = book.tokens.find((t) => t.mint === mint);
-  if (!process.env.OPENAI_API_KEY || (!t && !kind))
-    throw Error("Review unavailable");
-  const [{ createDeepAgent }, { ChatOpenAI }] = await Promise.all([
-    import("deepagents"),
-    import("@langchain/openai"),
-  ]);
-  const model = new ChatOpenAI({
-    model: process.env.AGENT_MODEL || "gpt-4.1-mini",
-    maxRetries: 0,
-    timeout: 20000,
-  });
-  const agent = createDeepAgent({
-    model,
-    systemPrompt:
-      "Review a paper trading snapshot in at most 90 words. Explain eligibility, costs, market evidence and uncertainty. Prices are SOL. Never infer missing data. No tools or actions are required.",
-  });
+  if (!canReview() || (!t && !kind)) throw Error("Review unavailable");
+  const agent = await createReviewer(
+    kind === "Post-trade" ? "post_trade" : "research",
+    kind === "Post-trade"
+      ? "Compare recorded paper wins and losses across portfolios, flag recurring exit reasons and costs, and propose a falsifiable test. State sample size limits. Use at most 150 words."
+      : "Review a paper trading snapshot in at most 90 words. Explain eligibility, costs, market evidence and uncertainty. Prices are SOL. Never infer missing data.",
+  );
   const f = book.forecasts.find((f) => f.mint === mint);
   const input = kind
     ? {
@@ -148,6 +140,18 @@ export async function review(book: Book, mint: string, kind?: string) {
         decisions: book.log?.slice(0, 12),
         strategies: book.arena?.bots.map((b) => ({
           strategy: b.strategy,
+          closed:
+            kind === "Post-trade"
+              ? b.fills
+                  .filter((f) => f.tradeProfit !== undefined)
+                  .slice(0, 10)
+                  .map((f) => ({
+                    profitSOL: f.tradeProfit,
+                    reason: f.reason,
+                    heldMs: f.heldMs,
+                    source: f.source,
+                  }))
+              : undefined,
           ...performanceOf(b),
         })),
         forecasts: book.forecasts
@@ -174,7 +178,7 @@ export async function review(book: Book, mint: string, kind?: string) {
       };
   const result = await agent.invoke(
     { messages: [{ role: "user", content: JSON.stringify(input) }] },
-    { recursionLimit: 6, signal: AbortSignal.timeout(35000) },
+    { recursionLimit: 16, signal: AbortSignal.timeout(35000) },
   );
   const text = result.messages.at(-1)?.content;
   if (typeof text !== "string" || !text.trim())

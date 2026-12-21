@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { settings, type Mode, type Book, type Frame } from "../shared/model";
 import { openBook, note } from "./engine";
+import { upgradeArena } from "./strategy";
 
 export type State = { active: Mode; market: Book; sandbox: Book };
 const compress = promisify(gzip),
@@ -133,7 +134,13 @@ export async function restore(): Promise<State> {
     b.auto = false;
     b.session ??= randomUUID();
     b.rules = settings.parse(b.rules);
-    if (b.arena) for (const bot of b.arena.bots) delete bot.pending;
+    if (b.arena) {
+      upgradeArena(b.arena);
+      for (const bot of b.arena.bots) {
+        delete bot.pending;
+        delete bot.shortlist;
+      }
+    }
     localCounts(mode);
     state[mode] = b;
     if (db && !remote) {

@@ -27,7 +27,7 @@ export const sections = [
 export const guide = [
   "Start bot manages this paper account. Run Chronos opens one forecast. Pause all stops the desk and comparison portfolios.",
   "Follow price stages, activity and screening across refreshes. Pinned mints stay tracked outside the rankings.",
-  "Seven independent portfolios on the same observations. This switch is independent of Start bot.",
+  "Ten independent paper portfolios. AI-assisted entries require OpenRouter. This switch is independent of Start bot.",
   "Compare predictions with subsequent prices, including a simple unchanged-price baseline.",
   "Reprocess saved frames in timestamp order. Only forecasts available at the decision are used.",
   "Inspect entries, exits and rejection reasons. The newest 250 decisions are shown.",
@@ -117,7 +117,69 @@ function Breakdown(props: { bot: Bot; kind: Counter; close: () => void }) {
     </dialog>
   );
 }
-function Ranking(props: { arena: Arena }) {
+function RouterStatus(props: { state: Snapshot }) {
+  const r = () => props.state.router;
+  const arena = () => props.state.book.arena;
+  return (
+    <article>
+      <header>
+        <h3>
+          DeepAgent · OpenRouter{" "}
+          <Help text="Up to three quantitative candidates per review. Market, identity, forecast and risk specialists may veto. Ranking selects from the survivors or abstains. A missing or late review cannot trigger a buy." />
+        </h3>
+        <b class={r().configured ? "up" : ""}>
+          {!r().configured
+            ? "Skipped · no key"
+            : props.state.book.mode === "sandbox"
+              ? "Mainnet only"
+              : r().runtime !== "Ready"
+                ? r().runtime
+                : r().busy
+                  ? "Reviewing shortlist"
+                  : !arena()?.enabled
+                    ? "Arena paused"
+                    : "Configured"}
+        </b>
+      </header>
+      <p>
+        {r().model} · Minimum interval {r().interval} s ·{" "}
+        {arena()?.reviews ?? 0} automatic reviews · {arena()?.calls ?? 0}{" "}
+        specialist calls
+      </p>
+      <Show
+        when={!r().configured}
+        fallback={
+          <p>
+            Automatic reviews send selected market and position metrics to
+            OpenRouter. Each review invokes up to five specialists. Provider
+            charges may apply.
+          </p>
+        }
+      >
+        <p>
+          Set OPENROUTER_API_KEY in the local .env to enable paid mainnet
+          reviews. Orbit reloads it automatically. Other portfolios continue
+          locally.
+        </p>
+      </Show>
+      <Show when={arena()?.advisory}>
+        {(ad) => (
+          <details class="outlook">
+            <summary>
+              Last review · {clock(ad().completed)} · {ad().elapsed} ms ·{" "}
+              {ad().tokens || "—"} tokens ·{" "}
+              {ad().selected
+                ? "Selected " + ad().selected!.slice(0, 8)
+                : "No selection"}
+            </summary>
+            <p>{ad().notes.join("\n")}</p>
+          </details>
+        )}
+      </Show>
+    </article>
+  );
+}
+function Ranking(props: { arena: Arena; disabledAI?: boolean }) {
   const [which, pick] = createSignal("Momentum");
   const [counter, show] = createSignal<Counter>();
   const active = () => props.arena.bots.find((b) => b.strategy === which())!;
@@ -126,7 +188,21 @@ function Ranking(props: { arena: Arena }) {
       <p>
         {props.arena.ticks} cycles · Started{" "}
         {new Date(props.arena.started).toLocaleString()} ·{" "}
-        {props.arena.bots[0].initial} SOL each · Entry on next sample
+        {props.arena.bots[0].initial} SOL each · Entry on next sample · Market{" "}
+        {props.arena.regime ?? "warming"}
+        <Show
+          when={props.arena.bots.some(
+            (b) => (b.joined ?? 0) > props.arena.started,
+          )}
+        >
+          <br />
+          New portfolios joined{" "}
+          {new Date(
+            props.arena.bots.find((b) => (b.joined ?? 0) > props.arena.started)!
+              .joined!,
+          ).toLocaleString()}
+          . Use Replay for equal observation windows.
+        </Show>
       </p>
       <div class="scroll">
         <table>
@@ -170,7 +246,15 @@ function Ranking(props: { arena: Arena }) {
                     onClick={() => pick(b.strategy)}
                   >
                     <td>
-                      <button class="plain">{b.strategy}</button>
+                      <button class="plain" title={describe[b.strategy]}>
+                        {b.strategy}
+                        {b.strategy === "AI-assisted" && props.disabledAI
+                          ? " · off"
+                          : ""}
+                      </button>
+                      <Show when={(b.joined ?? 0) > props.arena.started}>
+                        <span class="subtle">Joined later</span>
+                      </Show>
                     </td>
                     <td>{fmt(metrics().v, 4)}</td>
                     <td class={tone(metrics().net)}>{pct(metrics().pct)}</td>
@@ -233,6 +317,9 @@ function Ranking(props: { arena: Arena }) {
             <span>{active().positions.length} open</span>
           </header>
           <p>{describe[active().strategy]}</p>
+          <Show when={active().basis}>
+            <p>{active().basis}</p>
+          </Show>
           <Line data={active().equity} />
           <p>
             {active().reason} · {active().halted || "No risk halt"}
@@ -256,6 +343,33 @@ function Ranking(props: { arena: Arena }) {
           </For>
         </article>
       </div>
+      <Show when={active().shortlist?.length}>
+        <article>
+          <h3>
+            Current shortlist{" "}
+            <Help text="Score out of 100. Net upside gets 30 points, downside and prior direction accuracy get 15 each, liquidity, organic score, buying pressure and volume acceleration get 10 each. Scores are experimental." />
+          </h3>
+          <For each={active().shortlist}>
+            {(s) => (
+              <header class="row">
+                <b title={s.mint}>
+                  {s.symbol} · {s.mint.slice(0, 6)}
+                </b>
+                <b class="up">{s.score} / 100</b>
+                <span>
+                  {s.predicted
+                    ? "Median " +
+                      delta(s.upside) +
+                      "% · downside " +
+                      pct(s.downside)
+                    : "No timely forecast"}{" "}
+                  · est. cost {pct(s.cost)} · {s.resolved} past forecasts
+                </span>
+              </header>
+            )}
+          </For>
+        </article>
+      </Show>
       <p>
         Simulated depth and swap costs, without Jupiter order quotes. Exit
         triggers use sampled marks. Skips count cycles without a qualifying
@@ -612,16 +726,16 @@ export function Lab(props: {
         <Match when={props.page === "Arena"}>
           <header>
             <p>
-              Compare seven portfolios using identical market frames. Arena
-              rules are frozen at creation. A running Arena resumes on restart.
-              A paused Arena stays paused.
+              Compare ten portfolios using identical market frames. Arena rules
+              are frozen at creation. A running Arena resumes on restart. A
+              paused Arena stays paused.
             </p>
             <div class="controls">
               <button
                 disabled={props.pending}
                 onClick={() =>
                   confirm(
-                    "Replace all seven Arena portfolios with fresh paper balances and current rules?",
+                    "Replace all ten Arena portfolios with fresh paper balances and current rules?",
                   ) && props.send({ type: "restartArena" })
                 }
               >
@@ -659,7 +773,13 @@ export function Lab(props: {
                     {a().recoveries} recoveries · unfilled entries cleared
                   </p>
                 </Show>
-                <Ranking arena={a()} />
+                <RouterStatus state={props.state} />
+                <Ranking
+                  arena={a()}
+                  disabledAI={
+                    !props.state.router.configured || b().mode !== "market"
+                  }
+                />
               </>
             )}
           </Show>
@@ -668,7 +788,8 @@ export function Lab(props: {
           <p>
             Use saved observations with current desk rules. Entry decisions use
             only predictions already available at that time. Resume with a fresh
-            portfolio at the selected holdout boundary.
+            portfolio at the selected holdout boundary. AI-assisted replay only
+            uses archived reviews and never calls a provider.
           </p>
           <form
             class="controls"
@@ -793,6 +914,7 @@ export function Lab(props: {
           </For>
         </Match>
         <Match when={props.page === "Intelligence"}>
+          <RouterStatus state={props.state} />
           <p>
             Request an advisory DeepAgent analysis of recorded outcomes. Sends
             selected research and paper trade data to your configured provider.
@@ -811,7 +933,7 @@ export function Lab(props: {
             </For>
           </div>
           <Show when={!props.state.agentReady}>
-            <p>Configure OPENAI_API_KEY in the local .env to enable reviews.</p>
+            <p>Reviews are disabled until a provider key is configured.</p>
           </Show>
           <For each={b().reports}>
             {(r) => (
@@ -870,6 +992,7 @@ export function Lab(props: {
               "Fees",
               "Replay",
               "DeepAgent",
+              "AI review",
             ]}
           >
             {(key) => (

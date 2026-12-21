@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import sirv from "sirv";
 import { artwork, subscriptions } from "./enrichment";
 import { historyRetryAt } from "./candles";
+import { canReview, panel, reviewWindow, router, watchRouter } from "./agents";
 import {
   command,
   type Book,
@@ -73,6 +74,7 @@ let work: Pick<Snapshot["chronos"], "phase" | "active" | "missed"> = {
   missed: 0,
 };
 let pendingScan = false;
+let panelController: AbortController | undefined;
 function snapshot(): Snapshot {
   const b = current();
   const { ready, warming, covered } = forecastPlan(b);
@@ -106,7 +108,8 @@ function snapshot(): Snapshot {
       warming: warming.map((t) => t.mint),
       covered: covered.map((t) => t.mint),
     },
-    agentReady: !!process.env.OPENAI_API_KEY,
+    agentReady: canReview(),
+    router: { ...router(), busy: !!panelController },
     busy: waiting > 0,
     health: {
       ...status(b.mode),
@@ -294,6 +297,55 @@ async function predict(origin: Book, mint?: string) {
     }
   }
 }
+async function runPanel(origin: Book, frame: Frame) {
+  const bot = origin.arena?.bots.find((b) => b.strategy === "AI-assisted");
+  if (
+    panelController ||
+    !router().configured ||
+    !origin.arena?.enabled ||
+    !bot?.shortlist?.length ||
+    bot.pending?.time !== frame.time ||
+    frame.ai?.status !== "Ready"
+  )
+    return;
+  const controller = (panelController = new AbortController());
+  publish();
+  try {
+    const result = await timed("AI review", () =>
+      panel(
+        origin,
+        frame,
+        bot.shortlist!,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(40000)]),
+      ),
+    );
+    if (controller.signal.aborted) return;
+    await edit(origin, (b) => {
+      const a = b.arena;
+      if (
+        controller.signal.aborted ||
+        !a?.enabled ||
+        a.started !== origin.arena?.started ||
+        a.requested !== frame.time
+      )
+        return;
+      a.calls = (a.calls ?? 0) + result.calls;
+      a.advisory = result;
+      b.reports = [
+        {
+          kind: "Arena review",
+          time: result.completed,
+          text: result.notes.join("\n"),
+        },
+        ...(b.reports ?? []),
+      ].slice(0, 50);
+    });
+  } finally {
+    controller.abort();
+    panelController = undefined;
+    publish();
+  }
+}
 async function scan(origin: Book) {
   const remote = structuredClone(origin);
   const latest =
@@ -301,6 +353,7 @@ async function scan(origin: Book) {
       ? await discover(remote)
       : sandbox(origin.tick + 1);
   const now = Date.now();
+  let reviewedFrame: Frame | undefined;
   await edit(origin, async (b) => {
     b.slot = remote.slot;
     b.warnings = remote.warnings;
@@ -312,7 +365,13 @@ async function scan(origin: Book) {
         !latest.some((o) => o.mint === t.mint),
     );
     if (b.mode === "market") artwork(latest, b);
-    const frame = absorb(b, [...latest, ...extra], now);
+    const frame = absorb(
+      b,
+      [...latest, ...extra],
+      now,
+      reviewWindow(b, now, !!panelController),
+    );
+    if (b.arena?.requested === now) reviewedFrame = frame;
     const plan = forecastPlan(b);
     b.queued = plan.ready.length;
     if (!b.queued)
@@ -327,6 +386,8 @@ async function scan(origin: Book) {
     return frame;
   });
   if (state.active === origin.mode) void predict(current()).catch(() => {});
+  if (reviewedFrame && current().updated === now)
+    void runPanel(current(), reviewedFrame).catch(() => {});
   subscriptions(current(), () => {
     markDue = Math.min(
       markDue,
@@ -362,8 +423,7 @@ async function monitor(origin: Book, priority: boolean) {
 async function agent(origin: Book, mint: string, kind?: string) {
   if (reviewing || Date.now() - lastReview < 30000)
     throw Error("Wait 30 seconds between reviews");
-  if (!process.env.OPENAI_API_KEY)
-    throw Error("Configure the model key first.");
+  if (!canReview()) throw Error("Configure the model key first.");
   reviewing = true;
   lastReview = Date.now();
   try {
@@ -422,7 +482,7 @@ function schedule() {
   }
   if (
     process.env.DAILY_AGENT_REVIEW === "true" &&
-    process.env.OPENAI_API_KEY &&
+    canReview() &&
     now - dailyAttempt > 3600000 &&
     !b.reports?.some((r) => r.kind === "Daily" && now - r.time < 86400000)
   ) {
@@ -440,6 +500,14 @@ async function act(req: IncomingMessage) {
   if (body.account !== state.active) throw Error("Account changed. Retry.");
   const c = command.parse(body),
     origin = current();
+  if (
+    c.type === "pause" ||
+    c.type === "restartArena" ||
+    c.type === "reset" ||
+    c.type === "select" ||
+    (c.type === "arena" && !c.enabled)
+  )
+    panelController?.abort();
   if (c.type === "forecast") return predict(origin, c.mint);
   if (c.type === "report") return agent(origin, "", c.kind);
   if (c.type === "review") return agent(origin, c.mint);
@@ -500,7 +568,10 @@ async function act(req: IncomingMessage) {
         b.auto = false;
         if (b.arena) {
           b.arena.enabled = false;
-          for (const bot of b.arena.bots) delete bot.pending;
+          for (const bot of b.arena.bots) {
+            delete bot.pending;
+            delete bot.shortlist;
+          }
         }
         note(b, "Info", "All paper automation paused");
         break;
@@ -510,7 +581,10 @@ async function act(req: IncomingMessage) {
           b.arena = createArena(b.initial, b.rules);
         b.arena.enabled = c.type === "arena" && c.enabled && epoch === stopped;
         if (!b.arena.enabled)
-          for (const bot of b.arena.bots) delete bot.pending;
+          for (const bot of b.arena.bots) {
+            delete bot.pending;
+            delete bot.shortlist;
+          }
         break;
       case "watch":
         await watch(b, c.mint);
@@ -615,6 +689,10 @@ server.listen(port, "127.0.0.1", async () => {
     process.exit(1);
   }
   console.log("Orbit • http://127.0.0.1:" + port);
+  watchRouter(() => {
+    panelController?.abort();
+    publish();
+  });
   const timer = setInterval(schedule, 500);
   const shutdown = async () => {
     clearInterval(timer);

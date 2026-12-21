@@ -9,6 +9,35 @@ export const strategies = [
   "Control",
 ] as const;
 export type Strategy = (typeof strategies)[number];
+export const arenaStrategies = [
+  ...strategies,
+  "Quantitative",
+  "AI-assisted",
+  "Adaptive",
+] as const;
+export type ArenaStrategy = (typeof arenaStrategies)[number];
+export interface Opportunity {
+  predicted: boolean;
+  mint: string;
+  symbol: string;
+  score: number;
+  upside: number;
+  downside: number;
+  cost: number;
+  accuracy: number;
+  resolved: number;
+}
+export interface Advisory {
+  incomplete?: boolean;
+  tokens?: number;
+  origin: number;
+  completed: number;
+  model: string;
+  elapsed: number;
+  calls: number;
+  selected?: string;
+  notes: string[];
+}
 export const horizons = [1, 3, 5, 15, 30, 60] as const;
 export const settings = z.object({
   size: z.number().min(0.001).max(100),
@@ -136,6 +165,7 @@ export interface Point {
   value: number;
 }
 export interface Forecast {
+  reliability?: { correct: number; resolved: number };
   features?: string[];
   manual?: boolean;
   generated?: number;
@@ -179,6 +209,9 @@ export interface Ledger {
   consecutive?: number;
 }
 export interface Bot extends Ledger {
+  joined?: number;
+  shortlist?: Opportunity[];
+  basis?: string;
   breakdown?: Partial<
     Record<
       "skipped" | "failed",
@@ -186,7 +219,7 @@ export interface Bot extends Ledger {
     >
   >;
   metrics?: ReturnType<typeof import("./research").performanceOf>;
-  strategy: Strategy;
+  strategy: ArenaStrategy;
   reason: string;
   skipped: number;
   failed: number;
@@ -213,6 +246,11 @@ export interface Identity {
   liquidity: number;
 }
 export interface Arena {
+  regime?: string;
+  advisory?: Advisory;
+  requested?: number;
+  reviews?: number;
+  calls?: number;
   enabled: boolean;
   lastRecovery?: number;
   recoveries?: number;
@@ -287,9 +325,17 @@ export type Snapshot = {
   book: Book;
   forecasting?: string;
   agentReady: boolean;
+  router: {
+    configured: boolean;
+    model: string;
+    busy: boolean;
+    interval: number;
+    runtime: string;
+  };
   busy: boolean;
 };
 export interface Frame {
+  ai?: { status: string; advisory?: Advisory };
   mode: Mode;
   time: number;
   tokens: Token[];
