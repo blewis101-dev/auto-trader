@@ -11,6 +11,7 @@ import {
 import { performanceOf, forecastQuality, describe } from "../shared/research";
 import { clock, price, usd, num, delta, tone, Line } from "./visuals";
 import { Help } from "./help";
+import { signalComparison } from "../shared/indicators";
 import "./lab.css";
 
 export const sections = [
@@ -264,6 +265,8 @@ function Ranking(props: { arena: Arena }) {
   );
 }
 function Metrics(props: { b: Book }) {
+  const stop = () => props.b.arena?.rules.stop ?? props.b.rules.stop;
+  const study = createMemo(() => signalComparison(props.b.forecasts, stop()));
   const [group, setGroup] = createSignal("All");
   const filtered = () =>
     props.b.forecasts.filter((f) => {
@@ -272,6 +275,10 @@ function Metrics(props: { b: Book }) {
           return f.manual === true;
         case "Automatic":
           return f.manual === false;
+        case "Auto · pool":
+          return f.manual === false && f.source === "pool";
+        case "Auto · live":
+          return f.manual === false && f.source === "samples";
         case "Organic":
         case "Trending":
           return f.sourceGroup?.includes(group());
@@ -307,6 +314,8 @@ function Metrics(props: { b: Book }) {
               "All",
               "Manual",
               "Automatic",
+              "Auto · pool",
+              "Auto · live",
               "Organic",
               "Trending",
               "Young",
@@ -378,6 +387,63 @@ function Metrics(props: { b: Book }) {
         Unresolved outcomes include tokens with gaps. Overlapping windows share
         observations. Comparisons may be biased if tokens disappear from
         coverage.
+      </p>
+      <h3>
+        Signal thresholds{" "}
+        <Help text="Each row applies a different filter to the same automatic predictions. This comparison does not change the Arena. Sell means an exit signal, never a short." />
+      </h3>
+      <p>
+        All {study().total} automatic forecasts with RSI and a next price,
+        independent of the horizon filter above. Median rows use the {stop()}%
+        downside limit and compare with the next mark. The current median hurdle
+        is 2%.
+      </p>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Filter</th>
+              <th>Buy</th>
+              <th>Sell</th>
+              <th>Wait</th>
+              <th>Unresolved</th>
+              <th>Resolved</th>
+              <th>
+                Mints{" "}
+                <Help text="Distinct tokens with resolved signals. Many predictions can come from the same token." />
+              </th>
+              <th>Direction</th>
+              <th>
+                Signed move{" "}
+                <Help text="Mean price change from the next mark to step three, sign reversed for sells. Flat moves count as misses." />
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={study().rows}>
+              {(r) => (
+                <tr>
+                  <td>{r.name}</td>
+                  <td>{r.buys}</td>
+                  <td>{r.sells}</td>
+                  <td>{study().total - r.buys - r.sells}</td>
+                  <td>{r.unresolved}</td>
+                  <td>{r.n}</td>
+                  <td>{r.mints}</td>
+                  <td>{pct(r.correct)}</td>
+                  <td class={tone(r.move ?? 0)}>
+                    {r.move === null ? "—" : delta(r.move, 3) + "%"}
+                  </td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Direction compares the next mark with step three. Overlapping
+        observations, missing outcomes and repeated mints limit confidence.
+        These signals exclude portfolio checks, fills and costs.
       </p>
       <h3>Desk outcomes by entry source</h3>
       <For
@@ -786,7 +852,9 @@ export function Lab(props: {
               <h3>{b().model}</h3>
               <p>
                 {b().lastBatch?.join(", ") || "No completed batch"} ·{" "}
-                {b().queued ?? 0} waiting · up to {h().batchSize} per batch
+                {props.state.chronos.ready.length} ready ·{" "}
+                {props.state.chronos.warming.length} warming · up to{" "}
+                {h().batchSize} per batch
               </p>
               <p>
                 {b().inferenceMs ?? "—"} ms elapsed · {b().cpuMs ?? "—"} CPU ms

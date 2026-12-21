@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { createStore, reconcile, unwrap } from "solid-js/store";
 import { ForecastChart } from "./ForecastChart";
+import { ChronosActivity } from "./ChronosActivity";
 import {
   Orbit,
   Play,
@@ -367,6 +368,15 @@ function Dashboard(props: {
             )}
           </For>
         </nav>
+        <Show when={props.state.chronos}>
+          <ChronosActivity
+            state={props.state}
+            online={props.online}
+            now={now()}
+            openChart={props.openChart}
+            performance={() => switchTo("Performance")}
+          />
+        </Show>
         <Show when={b().halted}>
           <p class="notice">New desk entries paused · {b().halted}</p>
         </Show>

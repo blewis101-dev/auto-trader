@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import sirv from "sirv";
 import { artwork, subscriptions } from "./enrichment";
+import { historyRetryAt } from "./candles";
 import {
   command,
   type Book,
@@ -21,7 +22,14 @@ import {
   record,
 } from "./engine";
 import { watch, marks, networkFee, discover, sandbox } from "./market";
-import { batchSize, candidates, forecastBatch, review } from "./analysis";
+import { batchSize, forecastBatch, review } from "./analysis";
+import {
+  forecastPlan,
+  historyTargets,
+  minSamples,
+  prepareHistory,
+  pricesFor,
+} from "./coverage";
 import { createArena, replay } from "./strategy";
 import { performanceOf } from "../shared/research";
 import {
@@ -59,8 +67,15 @@ let due = 0,
   fee = 0;
 let io = Promise.resolve();
 let previous: Record<string, string> = {};
+let work: Pick<Snapshot["chronos"], "phase" | "active" | "missed"> = {
+  phase: "idle",
+  active: [],
+  missed: 0,
+};
+let pendingScan = false;
 function snapshot(): Snapshot {
   const b = current();
+  const { ready, warming, covered } = forecastPlan(b);
   const { registry, arena, ...visible } = b;
   const summary = arena && {
     ...arena,
@@ -84,6 +99,13 @@ function snapshot(): Snapshot {
       ),
     },
     forecasting,
+    chronos: {
+      ...work,
+      historyRetryAt: b.mode === "market" ? historyRetryAt : 0,
+      ready: ready.map((t) => t.mint),
+      warming: warming.map((t) => t.mint),
+      covered: covered.map((t) => t.mint),
+    },
     agentReady: !!process.env.OPENAI_API_KEY,
     busy: waiting > 0,
     health: {
@@ -170,50 +192,106 @@ function edit(
 async function predict(origin: Book, mint?: string) {
   if (forecasting) {
     if (mint) throw Error("Inference in progress");
+    pendingScan = true;
     return;
   }
-  const pool = mint
-    ? origin.tokens.filter((t) => t.mint === mint)
-    : candidates(origin);
-  if (!pool.length) {
-    if (mint) throw Error("Select a current mint");
-    return;
-  }
+  const manual = mint ? origin.tokens.find((t) => t.mint === mint) : undefined;
+  if (mint && !manual) throw Error("Select a current mint");
   forecasting = mint ?? "auto";
-  publish();
+  work = { phase: "idle", active: [], missed: 0 };
+  const fresh = () =>
+    current().session === origin.session &&
+    current().mode === origin.mode &&
+    current().updated === origin.updated &&
+    Date.now() - origin.updated < interval(origin.mode) * 0.85;
   try {
-    const result = await timed("Chronos", () =>
-      forecastBatch(origin, pool.slice(0, batchSize), !!mint),
-    );
-    let report: Forecast | undefined;
-    await edit(origin, (b) => {
-      b.lastBatch = result.forecasts.map((f) => f.symbol);
-      b.queued = Math.max(0, pool.length - batchSize);
-      b.cpuMs = result.cpuMs;
-      b.inferenceMs = result.inferenceMs;
-      for (const f of result.forecasts) {
-        if (!observe(f, b.history[f.mint] ?? [])) continue;
-        b.forecasts = [
-          f,
-          ...b.forecasts.filter((o) => o.time !== f.time || o.mint !== f.mint),
-        ].slice(0, 1000);
-        report = f;
+    // Run local inputs first. A slow or unavailable candle provider must
+    // never prevent inference on a complete series.
+    let checked = false;
+    for (
+      let pass = 0;
+      pass < (manual || origin.mode === "sandbox" ? 1 : 4);
+      pass++
+    ) {
+      if (!manual && !fresh()) break;
+      let pool = manual
+        ? [manual]
+        : forecastPlan(current()).ready.slice(0, batchSize);
+      if (
+        !checked &&
+        (!pool.length ||
+          (manual &&
+            origin.history[manual.mint]?.length &&
+            origin.mode === "market" &&
+            pricesFor(origin, manual.mint).length < minSamples))
+      ) {
+        checked = true;
+        const targets = manual ? [manual] : historyTargets(origin);
+        if (!targets.length) break;
+        for (const t of targets) {
+          if (Date.now() < historyRetryAt || (!manual && !fresh())) break;
+          work = { phase: "history", active: [t.mint], missed: work.missed };
+          publish();
+          await prepareHistory(origin, t);
+          if (pricesFor(origin, t.mint).length < minSamples) work.missed++;
+        }
+        if (manual && Date.now() < historyRetryAt)
+          throw Error("Pool history rate limited. Live samples will continue.");
+        if (manual && work.missed)
+          throw Error(
+            "No continuous pool history. Pin this token until 15 live samples arrive.",
+          );
+        if (!manual && !fresh()) break;
+        pool = manual
+          ? [manual]
+          : forecastPlan(current()).ready.slice(0, batchSize);
       }
-      for (const f of b.forecasts.slice(32)) delete f.inputs;
-      b.model = "Chronos-2 online";
-    });
-    if (!report && mint) throw Error("Window changed. Retry.");
-    return report;
-  } catch (e) {
-    if (!mint)
+      if (!pool.length) break;
+      work = { ...work, phase: "model", active: pool.map((t) => t.mint) };
+      publish();
+      const result = await timed("Chronos", () =>
+        forecastBatch(origin, pool, !!manual),
+      );
+      let report: Forecast | undefined;
       await edit(origin, (b) => {
-        b.model = "Chronos unavailable";
-        note(b, "Error", "Batch failed · check model service");
+        b.lastBatch = result.forecasts.map((f) => f.symbol);
+        b.cpuMs = result.cpuMs;
+        b.inferenceMs = result.inferenceMs;
+        for (const f of result.forecasts) {
+          const history = b.history[f.mint] ?? [];
+          if (history.at(-1)?.time !== f.time || !observe(f, history)) continue;
+          b.forecasts = [
+            f,
+            ...b.forecasts.filter(
+              (o) => o.time !== f.time || o.mint !== f.mint,
+            ),
+          ].slice(0, 1000);
+          report = f;
+        }
+        for (const f of b.forecasts.slice(32)) delete f.inputs;
+        b.queued = forecastPlan(b).ready.length;
+        b.model = "Chronos-2 online";
       });
-    else throw e;
+      if (manual) {
+        if (!report) throw Error("Window changed. Retry.");
+        return report;
+      }
+      if (!report) break;
+    }
+  } catch (e) {
+    if (mint) throw e;
+    await edit(origin, (b) => {
+      b.model = "Chronos unavailable";
+      note(b, "Error", "Batch failed · check model service");
+    });
   } finally {
     forecasting = undefined;
+    work = { ...work, phase: "idle", active: [] };
     publish();
+    if (pendingScan) {
+      pendingScan = false;
+      void predict(current()).catch(() => {});
+    }
   }
 }
 async function scan(origin: Book) {
@@ -235,8 +313,14 @@ async function scan(origin: Book) {
     );
     if (b.mode === "market") artwork(latest, b);
     const frame = absorb(b, [...latest, ...extra], now);
-    b.queued = candidates(b).length;
-    if (!b.queued) b.model = "Waiting for 15 samples";
+    const plan = forecastPlan(b);
+    b.queued = plan.ready.length;
+    if (!b.queued)
+      b.model = plan.warming.length
+        ? "Waiting for 15 samples"
+        : plan.covered.length
+          ? "Chronos-2 online"
+          : "No eligible series";
     const epoch = stopped;
     await automate(b, frame, fee, () => epoch !== stopped);
     record(b);

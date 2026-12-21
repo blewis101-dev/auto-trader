@@ -21,9 +21,81 @@ export function reportSignal(
   rsi: number,
   median: number,
   start: number,
+  lower = 30,
+  threshold = 0.01,
 ): NonNullable<Forecast["signal"]> {
   const move = (median - start) / start;
-  if (rsi < 30 && move > 0.01) return "Buy";
-  if (rsi > 70 && move < -0.01) return "Sell";
+  if (rsi < lower && move > threshold) return "Buy";
+  if (rsi > 100 - lower && move < -threshold) return "Sell";
   return "Wait";
+}
+
+// Compare signals on the same sample. The first observation after inference
+// is the decision mark, not a simulated fill. Ignore price movement to that mark.
+export function signalComparison(forecasts: Forecast[], stop: number) {
+  const rows = forecasts.filter(
+    (f) =>
+      f.manual === false && f.rsi != null && f.observed?.[0] && f.start > 0,
+  );
+  type Signal = NonNullable<Forecast["signal"]>;
+  const compare = (
+    name: string,
+    signal: (f: Forecast, mark: number) => Signal,
+  ) => {
+    let buys = 0,
+      sells = 0,
+      n = 0,
+      correct = 0,
+      sum = 0;
+    const mints = new Set<string>();
+    for (const f of rows) {
+      const mark = f.observed![0],
+        side = signal(f, mark);
+      if (side === "Wait") continue;
+      if (side === "Buy") buys++;
+      else sells++;
+      if (!f.actual) continue;
+      mints.add(f.mint);
+      const move = (f.actual / mark - 1) * (side === "Buy" ? 1 : -1);
+      correct += Number(move > 0);
+      sum += move;
+      n++;
+    }
+    return {
+      name,
+      buys,
+      sells,
+      n,
+      unresolved: buys + sells - n,
+      mints: mints.size,
+      correct: n ? (100 * correct) / n : null,
+      move: n ? (100 * sum) / n : null,
+    };
+  };
+  const hurdle = (pct: number) =>
+    compare("Median > " + pct + "%", (f, mark) =>
+      f.median > mark * (1 + pct / 100) && f.low > mark * (1 - stop / 100)
+        ? "Buy"
+        : "Wait",
+    );
+  return {
+    total: rows.length,
+    rows: [
+      compare("RSI 30/70 · 1% (current)", (f) =>
+        reportSignal(f.rsi!, f.median, f.start),
+      ),
+      compare("RSI 40/60 · 1%", (f) =>
+        reportSignal(f.rsi!, f.median, f.start, 40),
+      ),
+      compare("RSI 30/70 · 0.5%", (f) =>
+        reportSignal(f.rsi!, f.median, f.start, 30, 0.005),
+      ),
+      compare("RSI 40/60 · 0.5%", (f) =>
+        reportSignal(f.rsi!, f.median, f.start, 40, 0.005),
+      ),
+      hurdle(2),
+      hurdle(1),
+      hurdle(0.5),
+    ],
+  };
 }

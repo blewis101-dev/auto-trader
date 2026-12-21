@@ -257,7 +257,17 @@ export const value = (b: Book) =>
     return s + (t ? mark(p, t) : 0);
   }, 0);
 export const stale = (t: Token, now: number) => now - t.seen > 90000;
+export interface ChronosActivity {
+  phase: "idle" | "history" | "model";
+  active: string[];
+  ready: string[];
+  warming: string[];
+  covered: string[];
+  missed: number;
+  historyRetryAt: number;
+}
 export type Snapshot = {
+  chronos: ChronosActivity;
   health?: {
     storage: string;
     detail: string;

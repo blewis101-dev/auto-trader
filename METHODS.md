@@ -39,11 +39,17 @@ Position size is the smallest of the configured order cap, stop-risk budget, ava
 
 ## Inference and evaluation
 
+Pool history checks run one at a time. A rate limit pauses new history requests for at least one minute and respects a longer Retry-After interval. Live collection and inference on complete inputs continue.
+
 ### Reading the Arena counters
 
 Click a Skips or Fails count in Arena or Replay. Each strategy retains counts by reason and the most recent example per reason. Earlier checkpoints contain totals only. A skipped cycle records one primary reason. Portfolio risk and position limits take priority, then the most common blocker at the furthest stage reached (screening, ranking, position and cooldown, forecast availability, strategy conditions). Ties use alphabetical order. Failures count each simulated execution rejection or queued buy that fails revalidation. A missing open position mark freezes the entry cycle. Pending entries cancelled by pause, expiry or a portfolio halt do not count as execution failures.
 
-The scheduler prioritizes age since last inference, open positions, pinned assets, breakout status and organic score. Automatic inference requires 15 continuous observations. The latest 120 are retained per active mint. Manual requests may backfill from an active GeckoTerminal token/SOL pool. At most two consecutive empty bars can carry forward a prior close. Stale, incompatible and discontinuous histories are rejected. Observations are modeled at regular intervals even if the server clock introduces jitter.
+The scheduler prioritizes age since last inference, desk and active Arena holdings, pinned assets, ranking, breakouts and organic score. Each mainnet scan starts up to four sequential batches with an 85% scan-time cutoff for starting work. Synthetic scans use one batch. Each mint needs 15 continuous observations and retains at most 120. A manual request can refresh an automatic result for the same sample. Only the newest result for that mint and sample is kept.
+
+Complete series run first. With capacity left, up to two warming mainnet mints per scan (ranked, held or pinned) can use the same GeckoTerminal token/SOL history as manual requests. The in-memory prefix belongs to one uninterrupted series. Automatic retries wait five minutes on that series. At most two consecutive empty bars can carry forward a prior close. Missing or incompatible prices leave the mint warming. Pool data only supplies model inputs, never observed outcomes. At 15 live samples the model switches to live inputs alone. Observations are modeled at regular intervals even if the server clock introduces jitter.
+
+Activity counts describe forecast coverage on the latest scan, including held or pinned mints that may fail entry screens. The Arena considers the previous sample's forecast only if it arrived by the decision. Performance compares thresholds on retained automatic forecasts with RSI and a next observation. The median filters use the current Arena stop (or desk stop if no Arena exists). RSI filters use movement relative to the forecast origin. Direction and signed moves use the next observation through step three. These overlapping observations do not measure executable returns. Compare automatic pool and live-only cohorts separately in the horizon table.
 
 The Python service processes several independent series per call without cross-learning. Optional covariates include rolling volume, price change magnitude, volume acceleration, buyers, pressure, liquidity, holders, RSI and SOL reference price. Only complete features shared by the entire batch enter the model. These are past measurements. Additional features can degrade results.
 

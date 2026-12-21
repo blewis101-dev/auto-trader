@@ -1,0 +1,145 @@
+.pulsebox {
+  background: linear-gradient(100deg, #142827, #131b26 42%);
+  border: 1px solid #283e44;
+  border-radius: 14px;
+  margin-bottom: 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+button.pulsehead {
+  background: transparent;
+  border: none;
+  width: 100%;
+  justify-content: flex-start;
+  gap: 16px;
+  white-space: normal;
+  text-align: left;
+  padding: 14px 17px;
+  border-radius: 14px;
+}
+button.pulsehead:enabled:hover {
+  background: #60e6be09;
+}
+.pulsehead b,
+.pulsebody strong {
+  color: var(--ink);
+}
+.pulsehead b.up,
+.pulsetitle {
+  color: var(--mint);
+}
+.pulsehead b.down {
+  color: var(--red);
+}
+.pulsetitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.pulsestate {
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.pulselast {
+  border-left: 1px solid #384354;
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+.pulsehead .fold {
+  flex: none;
+  transition: transform 0.2s;
+}
+.pulsehead[aria-expanded="true"] .fold {
+  transform: rotate(180deg);
+}
+.pulsebody {
+  border-top: 1px solid #283e44;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr);
+  padding: 16px;
+  gap: 22px;
+}
+.pulsebody header {
+  min-height: 32px;
+  flex-wrap: wrap;
+}
+.pulsebody button:not(.tip) {
+  padding: 6px 9px;
+  font-size: 12px;
+  color: var(--mint);
+}
+.pulsebody p {
+  margin: 4px 0 12px;
+  font-size: 12px;
+}
+.pulsebody .scroll {
+  max-height: 285px;
+  border-radius: 8px;
+}
+.pulsebody td,
+.pulsebody th {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.warmrow {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) 30% 65px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.warmrow span:first-child {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.warmrow span:last-child {
+  text-align: right;
+}
+.warmrow progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--mint);
+}
+@media (max-width: 980px) {
+  button.pulsehead {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 9px;
+  }
+  .pulsehead .fold {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .pulsecounts,
+  .pulselast {
+    grid-column: 1/-1;
+    padding: 0;
+    border: 0;
+  }
+  .pulsebody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pulsetitle .running {
+    animation: chronos-run 0.9s infinite alternate;
+  }
+  .pulsebody {
+    animation: chronos-open 0.2s ease-out;
+  }
+  @keyframes chronos-run {
+    to {
+      opacity: 0.35;
+    }
+  }
+  @keyframes chronos-open {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+}

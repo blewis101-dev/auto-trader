@@ -8,7 +8,7 @@ import {
 } from "../shared/model";
 import { interval } from "./engine";
 import { source } from "./strategy";
-import { backfill } from "./candles";
+import { pricesFor } from "./coverage";
 import { rsi8, reportSignal } from "../shared/indicators";
 import { performanceOf } from "../shared/research";
 export const batchSize = Math.max(
@@ -53,30 +53,6 @@ function features(series: Point[], prices: number[]) {
       : undefined,
   };
 }
-export function candidates(b: Book) {
-  const last = new Map<string, number>();
-  for (const f of b.forecasts) if (!last.has(f.mint)) last.set(f.mint, f.time);
-  const score = (t: Token) =>
-    Math.min(
-      200,
-      (b.updated - (last.get(t.mint) ?? b.history[t.mint][0].time)) /
-        interval(b.mode),
-    ) +
-    (b.positions.some((p) => p.mint === t.mint) ? 6 : 0) +
-    (b.watched?.includes(t.mint) ? 3 : 0) +
-    (t.stage === "Breakout" ? 4 : 0) +
-    t.organic / 100;
-  return b.tokens
-    .filter(
-      (t) =>
-        t.seen &&
-        (b.history[t.mint]?.length ?? 0) >= 15 &&
-        (!t.flags.length ||
-          b.watched?.includes(t.mint) ||
-          b.positions.some((p) => p.mint === t.mint)),
-    )
-    .sort((x, y) => score(y) - score(x));
-}
 export async function forecastBatch(b: Book, tokens: Token[], manual: boolean) {
   const items = await Promise.all(
     tokens.map(async (t) => {
@@ -84,13 +60,7 @@ export async function forecastBatch(b: Book, tokens: Token[], manual: boolean) {
       const last = series.at(-1);
       if (!last || Date.now() - last.time > interval(b.mode) * 1.5)
         throw Error("Waiting for fresh prices.");
-      let prices = series.map((p) => p.value);
-      if (manual && b.mode === "market" && prices.length < 15)
-        prices = await backfill(t, series).catch(() => {
-          throw Error(
-            "No continuous pool history. Pin this token until 15 live samples arrive.",
-          );
-        });
+      const prices = pricesFor(b, t.mint);
       if (prices.length < 15)
         throw Error("Need 15 consecutive samples. Available: " + prices.length);
       return {

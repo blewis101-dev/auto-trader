@@ -16,11 +16,23 @@ const bars = z.object({
     attributes: z.object({ ohlcv_list: z.array(z.array(z.number()).min(6)) }),
   }),
 });
+export let historyRetryAt = 0;
 async function gecko(path: string) {
+  if (Date.now() < historyRetryAt) throw Error("History provider cooling down");
   const response = await fetch(
     "https://api.geckoterminal.com/api/v2/networks/solana/" + path,
     { signal: AbortSignal.timeout(8000) },
   );
+  if (response.status === 429) {
+    const retry = response.headers.get("retry-after")?.trim() ?? "";
+    const until = /^\d+$/.test(retry)
+      ? Date.now() + Number(retry) * 1000
+      : Date.parse(retry);
+    historyRetryAt = Math.max(
+      Date.now() + 60000,
+      Number.isFinite(until) ? until : 0,
+    );
+  }
   if (!response.ok)
     throw Error("History provider returned HTTP " + response.status);
   return response.json();
