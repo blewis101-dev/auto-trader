@@ -1,17 +1,18 @@
+import { existsSync } from "node:fs";
 import { MongoClient, type Db } from "mongodb";
 import {
   mkdir,
   readFile,
-  writeFile,
   rename,
   readdir,
   unlink,
+  open,
 } from "node:fs/promises";
 import { gzip, gunzip } from "node:zlib";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { settings, type Mode, type Book, type Frame } from "../shared/model";
-import { openBook } from "./engine";
+import { openBook, note } from "./engine";
 
 export type State = { active: Mode; market: Book; sandbox: Book };
 const compress = promisify(gzip),
@@ -19,20 +20,49 @@ const compress = promisify(gzip),
 const dir = ".paper",
   saved = dir + "/checkpoints";
 const uri = process.env.MONGODB_URI;
-const days = Math.max(
-  1,
-  Math.min(365, Number(process.env.RESEARCH_RETENTION_DAYS) || 30),
-);
+const requested = Number(process.env.RESEARCH_RETENTION_DAYS);
+const days =
+  Number.isInteger(requested) && requested >= 1 && requested <= 365
+    ? requested
+    : 45;
 const ttl = days * 86400000;
 const dbName = process.env.MONGODB_DB || "orbit";
 const storage = {
   storage: uri ? "MongoDB" : "Local",
   detail: uri ? "Connecting" : "Local archive · MongoDB not configured",
   retention: days,
-  frames: 0,
+  bootTime: Date.now(),
+  supervised: process.env.ORBIT_SUPERVISED === "true",
 };
 let client: MongoClient | undefined, db: Db | undefined;
-export const status = () => ({ ...storage });
+const totals: Record<
+  Mode,
+  { frames: number; oldestFrame?: number; lastFrame?: number }
+> = { market: { frames: 0 }, sandbox: { frames: 0 } };
+export const status = (mode: Mode) => ({ ...storage, ...totals[mode] });
+function localCounts(mode: Mode) {
+  const files = paths[mode];
+  totals[mode] = {
+    frames: files.length,
+    oldestFrame: files.length ? parseInt(files[0]) : undefined,
+    lastFrame: files.length ? parseInt(files[files.length - 1]) : undefined,
+  };
+}
+async function mongoCounts(mode: Mode) {
+  if (!db) return;
+  const frames = db.collection<Frame>("frames"),
+    query = { mode, time: { $gte: Date.now() - ttl } };
+  const [count, first, last] = await Promise.all([
+    frames.countDocuments(query),
+    frames.findOne(query, { sort: { time: 1 }, projection: { time: 1 } }),
+    frames.findOne(query, { sort: { time: -1 }, projection: { time: 1 } }),
+  ]);
+  totals[mode] = {
+    frames: count,
+    oldestFrame: first?.time,
+    lastFrame: last?.time,
+  };
+}
 const paths: Record<Mode, string[]> = { market: [], sandbox: [] };
 async function loadLocal(path: string) {
   try {
@@ -42,7 +72,13 @@ async function loadLocal(path: string) {
   }
 }
 async function atomic(path: string, content: Uint8Array | string) {
-  await writeFile(path + ".tmp", content);
+  const tmp = await open(path + ".tmp", "w");
+  try {
+    await tmp.writeFile(content);
+    await tmp.sync();
+  } finally {
+    await tmp.close();
+  }
   await rename(path + ".tmp", path);
 }
 const collections = ["frames", "forecasts", "decisions", "equity", "reviews"];
@@ -88,6 +124,7 @@ export async function restore(): Promise<State> {
       ?.collection<{ _id: string; blob: string }>("accounts")
       .findOne({ _id: mode });
     const local = await loadLocal(saved + "/" + mode + ".json");
+    if (local) await finishFrame(mode, local.updated);
     const b: Book = remote
       ? JSON.parse(
           (await expand(Buffer.from(remote.blob, "base64"))).toString(),
@@ -96,7 +133,8 @@ export async function restore(): Promise<State> {
     b.auto = false;
     b.session ??= randomUUID();
     b.rules = settings.parse(b.rules);
-    if (b.arena) b.arena.enabled = false;
+    if (b.arena) for (const bot of b.arena.bots) delete bot.pending;
+    localCounts(mode);
     state[mode] = b;
     if (db && !remote) {
       // First connection only. Import local observations without replacing existing remote rows.
@@ -130,6 +168,7 @@ export async function restore(): Promise<State> {
       await save(b);
       archive(b);
     }
+    if (db) await mongoCounts(mode);
   }
   if (db) {
     const control = await db
@@ -139,6 +178,27 @@ export async function restore(): Promise<State> {
   }
   return state;
 }
+export async function resume(state: State) {
+  const b = state[state.active];
+  const other = state[state.active === "market" ? "sandbox" : "market"];
+  if (other.arena?.enabled) {
+    other.arena.enabled = false;
+    await save(other);
+  }
+  if (b.arena?.enabled) {
+    b.arena.lastRecovery = Date.now();
+    b.arena.recoveries = (b.arena.recoveries ?? 0) + 1;
+    note(
+      b,
+      "Info",
+      "Arena restored at cycle " +
+        b.arena.ticks +
+        " · waiting for fresh observations",
+    );
+  }
+  await save(b);
+  await choose(b.mode);
+}
 export async function choose(mode: Mode) {
   if (db)
     await db
@@ -146,9 +206,34 @@ export async function choose(mode: Mode) {
       .updateOne({ _id: "active" }, { $set: { mode } }, { upsert: true });
   else await atomic(saved + "/active.json", JSON.stringify({ mode }));
 }
-export async function save(b: Book) {
+// Commit the frame only when the durable account has the same timestamp.
+async function finishFrame(mode: Mode, updated: number) {
+  const pending = saved + "/" + mode + ".pending";
+  if (!existsSync(pending)) return;
+  const frame = JSON.parse(
+    (await expand(await readFile(pending))).toString(),
+  ) as Frame;
+  if (frame.mode !== mode || frame.time !== updated) {
+    await unlink(pending);
+    return;
+  }
+  const name = updated + ".gz";
+  await rename(pending, dir + "/" + mode + "/" + name);
+  if (paths[mode].at(-1) !== name) paths[mode].push(name);
+  localCounts(mode);
+}
+export async function save(b: Book, frame?: Frame) {
   const serialized = JSON.stringify(b);
-  if (!db) return atomic(saved + "/" + b.mode + ".json", serialized);
+  if (!db) {
+    if (frame)
+      await atomic(
+        saved + "/" + b.mode + ".pending",
+        await compress(JSON.stringify(frame)),
+      );
+    await atomic(saved + "/" + b.mode + ".json", serialized);
+    if (frame) await finishFrame(b.mode, b.updated);
+    return;
+  }
   const blob = (await compress(serialized)).toString("base64");
   if (blob.length > 14000000)
     throw Error("Checkpoint size limit. Pause and archive the run.");
@@ -259,27 +344,15 @@ export function archive(b: Book, frame?: Frame) {
             .filter((d) => d.time >= since)
             .map((d) => ({ id: String(d.time), time: d.time, data: d })),
         );
-        if (frame)
-          storage.frames = await db
-            .collection("frames")
-            .countDocuments({ mode });
+        if (frame) await mongoCounts(mode);
         storage.detail = "Connected · " + dbName;
       } else if (frame) {
-        const name = frame.time + ".gz";
-        await atomic(
-          dir + "/" + mode + "/" + name,
-          await compress(JSON.stringify(frame)),
-        );
-        paths[mode].push(name);
-        while (
-          paths[mode].length > 5000 ||
-          Number.parseInt(paths[mode][0]) < until - ttl
-        ) {
+        while (Number.parseInt(paths[mode][0]) < until - ttl) {
           const old = paths[mode][0];
           await unlink(dir + "/" + mode + "/" + old);
           paths[mode].shift();
         }
-        storage.frames = paths[mode].length;
+        localCounts(mode);
       }
       stamp[mode] = Math.max(since, b.updated);
     })
@@ -287,38 +360,40 @@ export function archive(b: Book, frame?: Frame) {
       storage.detail = "Archive write failed · checkpoint preserved";
     });
 }
+// Snapshot the upper timestamp, then stream in chronological batches.
+// One month of decoded mainnet objects can exceed the Node heap.
 export async function readFrames(mode: Mode, limit: number) {
   await queue;
-  if (db)
-    return (
-      await db
-        .collection<Frame>("frames")
-        .find(
-          { mode, time: { $gte: Date.now() - ttl } },
-          { projection: { _id: 0 } },
-        )
-        .sort({ time: -1 })
-        .limit(limit)
-        .toArray()
-    ).reverse();
-  const names = paths[mode]
-    .filter((n) => Number.parseInt(n) >= Date.now() - ttl)
-    .slice(-limit);
-  const rows: Frame[] = [];
-  for (let i = 0; i < names.length; i += 12)
-    rows.push(
-      ...(await Promise.all(
-        names
-          .slice(i, i + 12)
-          .map(
-            async (n) =>
-              JSON.parse(
-                (
-                  await expand(await readFile(dir + "/" + mode + "/" + n))
-                ).toString(),
-              ) as Frame,
-          ),
-      )),
+  const cutoff = Date.now() - ttl;
+  if (db) {
+    const collection = db.collection<Frame>("frames");
+    const last = await collection.findOne(
+      { mode, time: { $gte: cutoff } },
+      { sort: { time: -1 }, projection: { time: 1 } },
     );
-  return rows;
+    const filter = { mode, time: { $gte: cutoff, $lte: last?.time ?? 0 } };
+    const total = await collection.countDocuments(filter);
+    const count = Math.min(total, limit);
+    const rows = collection
+      .find(filter, { projection: { _id: 0 } })
+      .sort({ time: 1 })
+      .skip(total - count)
+      .batchSize(40);
+    return { count, rows };
+  }
+  const files = paths[mode]
+    .filter((name) => parseInt(name) >= cutoff)
+    .slice(-limit);
+  async function* localRows() {
+    for (let i = 0; i < files.length; i += 16) {
+      const page = await Promise.all(
+        files.slice(i, i + 16).map(async (name) => {
+          const compressed = await readFile(dir + "/" + mode + "/" + name);
+          return JSON.parse((await expand(compressed)).toString()) as Frame;
+        }),
+      );
+      yield* page;
+    }
+  }
+  return { count: files.length, rows: localRows() };
 }

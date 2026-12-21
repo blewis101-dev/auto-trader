@@ -326,28 +326,35 @@ export function advance(a: Arena, frame: Frame, costs = 1) {
   }
 }
 export async function replay(
-  frames: Frame[],
+  frames: { count: number; rows: AsyncIterable<Frame> },
   initial: number,
   r: Rules,
   split: number,
   costs: number,
 ): Promise<Replay> {
-  const slice = frames.slice(Math.floor((frames.length * split) / 100));
-  if (slice.length < 2)
+  const skip = Math.floor((frames.count * split) / 100);
+  if (frames.count - skip < 2)
     throw Error(
       "Collect at least two more complete market frames or reduce the holdout split.",
     );
-  const arena = createArena(initial, r, slice[0].time);
-  for (let index = 0; index < slice.length; index++) {
-    advance(arena, slice[index], costs);
-    if (index % 25 === 0)
+  let arena: Arena | undefined;
+  let seen = 0,
+    last = 0;
+  for await (const frame of frames.rows) {
+    if (seen++ < skip) continue;
+    arena ??= createArena(initial, r, frame.time);
+    last = frame.time;
+    advance(arena, frame, costs);
+    if (arena.ticks % 25 === 0)
       await new Promise<void>((resolve) => setImmediate(resolve));
   }
+  if (!arena || seen !== frames.count)
+    throw Error("Archive changed while replaying. Retry with a fresh window.");
   return {
     arena,
-    first: slice[0].time,
-    last: slice.at(-1)!.time,
-    count: slice.length,
+    first: arena.started,
+    last,
+    count: arena.ticks,
     split,
     costs,
   };

@@ -43,7 +43,7 @@ export const command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("restartArena") }),
   z.object({
     type: z.literal("replay"),
-    limit: z.int().min(10).max(5000),
+    limit: z.int().min(10).max(1000000),
     split: z.int().min(0).max(90),
     costs: z.number().min(1).max(5),
   }),
@@ -207,6 +207,8 @@ export interface Identity {
 }
 export interface Arena {
   enabled: boolean;
+  lastRecovery?: number;
+  recoveries?: number;
   started: number;
   bots: Bot[];
   ticks: number;
@@ -260,6 +262,10 @@ export type Snapshot = {
     queue: number;
     batchSize: number;
     frames: number;
+    oldestFrame?: number;
+    lastFrame?: number;
+    bootTime: number;
+    supervised: boolean;
   };
   book: Book;
   forecasting?: string;

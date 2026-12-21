@@ -425,7 +425,8 @@ export function Lab(props: {
           <header>
             <p>
               Compare seven portfolios using identical market frames. Arena
-              rules are frozen at creation.
+              rules are frozen at creation. A running Arena resumes on restart.
+              A paused Arena stays paused.
             </p>
             <div class="controls">
               <button
@@ -462,7 +463,17 @@ export function Lab(props: {
               </For>
             }
           >
-            {(a) => <Ranking arena={a()} />}
+            {(a) => (
+              <>
+                <Show when={a().lastRecovery}>
+                  <p>
+                    Restored {new Date(a().lastRecovery!).toLocaleString()} ·{" "}
+                    {a().recoveries} recoveries · unfilled entries cleared
+                  </p>
+                </Show>
+                <Ranking arena={a()} />
+              </>
+            )}
           </Show>
         </Match>
         <Match when={props.page === "Replay"}>
@@ -488,11 +499,18 @@ export function Lab(props: {
               <input
                 type="number"
                 min="10"
-                max="5000"
+                max="1000000"
                 value={limit()}
                 onChange={(e) => choose(e.currentTarget.valueAsNumber)}
               />
             </label>
+            <button
+              type="button"
+              disabled={h().frames < 10}
+              onClick={() => choose(Math.min(h().frames, 1000000))}
+            >
+              All {h().frames.toLocaleString()} frames
+            </button>
             <label>
               Skip first %{" "}
               <Help text="Reserve the later observations for an untouched evaluation. Keep rules fixed before viewing holdout results." />
@@ -625,8 +643,17 @@ export function Lab(props: {
                 {h().storage} · {h().frames} frames
               </h3>
               <p>
-                {h().detail} · {h().retention} day research retention. Local
-                archive capped at 5,000 frames per feed.
+                {h().detail} · {h().retention} days of research retention
+              </p>
+              <Show when={h().oldestFrame}>
+                <p>
+                  Archive from {new Date(h().oldestFrame!).toLocaleString()}{" "}
+                  through {new Date(h().lastFrame!).toLocaleString()}
+                </p>
+              </Show>
+              <p>
+                {h().supervised ? "Crash recovery on" : "Standalone server"} ·
+                Started {new Date(h().bootTime).toLocaleString()}
               </p>
               <p>
                 {h().queue} pending writes · Priority fee estimate{" "}

@@ -23,19 +23,25 @@ python python/server.py
 
 The Python service downloads autogluon/chronos-2-small on first use and loads it on CPU. Node uses the /batch endpoint on port 8000. Restart both services after upgrading from the original single-forecast implementation.
 
+## Long research runs
+
+After installing both sets of dependencies and building once, use `npm run monitor` to launch both services from a single terminal. Set ORBIT_PYTHON to a Python executable if necessary. The launcher prefers the checkout's .venv, then py on Windows or python3 elsewhere. It skips occupied ports and retries a local service that exits with increasing delays up to 60 seconds. It does not restart a hung process. Keep the terminal open. Ctrl+C stops the supervised services. It does not install a Windows startup entry. After a reboot, run the launcher manually. For just the Node process use `npm start`.
+
+The last active feed is remembered. An enabled Arena resumes with the same seven portfolios, balances, risk rules, run start, open positions and cycle count. Paused runs stay paused. Desk automation always starts off. Unfilled Arena entries are cleared. Recovery waits for new observations and never fabricates fills for offline time. Stops can be missed and holding limits include downtime. Long gaps interrupt the model window. Review the recovery time on Arena and the oldest and newest observations on Health.
+
 ## A first research run
 
 1. Choose Synthetic market to learn the controls, or Solana mainnet for Jupiter observations. These accounts are separate. Synthetic prices use periodic functions and can't establish a trading advantage.
 2. In Discovery, select a row or paste a mint and choose Load & pin. Pinning keeps up to 20 mints in the refresh set. Watchtower shows stages, screening and identity notes. Select a mint there to return to the desk.
 3. Run Chronos-2 opens the selected token's report. It submits no order. When the active strategy uses forecasts, the result may influence a later paper decision. Reopen the latest 32 charts in Forecasts. Older records have summaries.
 4. Start bot activates the desk strategy including automatic exits. Manual positions also use exit rules while automation runs. Journal displays reasons for skipped entries and the status of simulated executions.
-5. Arena → Start Arena runs all seven experimental portfolios independently. It copies the starting balance and rules at creation. New run replaces the comparison. Pause all stops both systems, including automated exits. Restart or switching feed pauses automation.
+5. Arena → Start Arena runs all seven experimental portfolios independently. It copies the starting balance and rules at creation. New run replaces the comparison. Pause all stops both systems, including automated exits. Switching feed pauses both. Restarting only resumes an Arena that was running.
 6. Performance shows forecast errors and coverage. Replay reruns the comparison on saved observations. Health reports elapsed times, last successful task times, model CPU milliseconds and errors. Question marks reveal explanations on hover or focus.
 7. Record a hypothesis and freeze settings before evaluating a later period. Repeat at higher costs and in different market conditions. Use resolved count, missing outcomes, drawdown and net returns together. An impressive backtest alone is not evidence of future profitability.
 
 ## Storage and migration
 
-Without MONGODB_URI the server loads existing .paper/accounts.json on first use, keeps it untouched, and persists independent active books under .paper/checkpoints. It archives up to 5,000 compressed research frames per feed, limited by the retention window. Copy the whole .paper directory with the server stopped for a local backup.
+Without MONGODB_URI the server loads existing .paper/accounts.json on first use, keeps it untouched, and persists independent active books under .paper/checkpoints. Each compressed frame is staged before the book is saved. Startup finishes a pending frame if its timestamp matches the committed book. Local observations expire by age as new frames arrive, with no count cap. Retention defaults to 45 days (about 64,800 mainnet samples at one per minute). Allow several GB of free space. Replay streams observations in order in bounded batches. Select All frames to include the retained history up to one million frames per replay. Back up the entire .paper directory with the server stopped before moving the checkout. The Git repository and ZIP exclude private research data.
 
 ### Switch to MongoDB
 
@@ -44,7 +50,7 @@ Without MONGODB_URI the server loads existing .paper/accounts.json on first use,
 3. Restart Orbit and check Health for MongoDB and the selected database. The first connection to a database without an account imports the corresponding local checkpoint and retained replay frames. An existing MongoDB account takes precedence. This is a one-time import, not two-way sync. Disconnecting returns to the separate local files.
 4. If configured storage cannot load, startup fails. A checkpoint failure pauses automation. Archive writes follow checkpoints asynchronously. Inspect Health for failures. Use one Orbit instance per database. Back up MongoDB separately.
 
-Accounts are compressed recovery snapshots, one per feed. Preferences retain the selected feed. Frames contain timestamped token snapshots, eligibility and the predictions available for that decision. Forecasts store sampled horizons and observed outcomes. Separate collections contain equity, decisions, reviews, registry and fills. TTL indexes on frames, forecasts, decisions, reviews and equity use expiresAt, default 30 days from observation. Changing retention affects newly written records. MongoDB removes expired records asynchronously. Accounts, fills and registry have no TTL. Account summaries and histories in checkpoints are independent of archive expiry. Resetting the desk does not purge archives.
+Accounts are compressed recovery snapshots, one per feed. Preferences retain the selected feed. Frames contain timestamped token snapshots, eligibility and the predictions available for that decision. Forecasts store sampled horizons and observed outcomes. Separate collections contain equity, decisions, reviews, registry and fills. TTL indexes on frames, forecasts, decisions, reviews and equity use expiresAt, default 45 days from observation. Changing retention affects newly written records. MongoDB removes expired records asynchronously. Accounts, fills and registry have no TTL. Account summaries and histories in checkpoints are independent of archive expiry. Resetting the desk does not purge archives.
 
 The rolling registry covers up to 3,000 recently seen mints over seven days for active screening. The dashboard retains up to 1,000 recent forecasts, 250 decision entries and 50 reports per account. Fills grow with trading activity. Checkpoints have a size guard before MongoDB's document limit. Back up and archive long experiments before resetting.
 

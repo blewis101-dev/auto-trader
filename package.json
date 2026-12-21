@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "monitor": "node scripts/monitor.mjs",
     "dev": "tsx --env-file-if-exists=.env server/index.ts",
     "start": "tsx --env-file-if-exists=.env server/index.ts --production",
     "build": "vite build",

@@ -24,7 +24,15 @@ import { watch, marks, networkFee, discover, sandbox } from "./market";
 import { batchSize, candidates, forecastBatch, review } from "./analysis";
 import { createArena, replay } from "./strategy";
 import { performanceOf } from "../shared/research";
-import { archive, choose, readFrames, restore, save, status } from "./storage";
+import {
+  archive,
+  choose,
+  readFrames,
+  restore,
+  resume,
+  save,
+  status,
+} from "./storage";
 const port = Number(process.env.PORT || 4173);
 const state = await restore().catch(() => {
   console.error(
@@ -79,7 +87,7 @@ function snapshot(): Snapshot {
     agentReady: !!process.env.OPENAI_API_KEY,
     busy: waiting > 0,
     health: {
-      ...status(),
+      ...status(b.mode),
       latencies,
       updated,
       failures,
@@ -137,7 +145,7 @@ function edit(
       if (epoch !== stopped)
         throw Error("Action cancelled by pause or account switch");
       try {
-        await save(b);
+        await save(b, frame || undefined);
       } catch {
         current().auto = false;
         if (current().arena) current().arena!.enabled = false;
@@ -146,8 +154,8 @@ function edit(
         throw Error("Storage unavailable. Automation paused.");
       }
       if (epoch !== stopped) {
-        b.auto = false;
-        if (b.arena) b.arena.enabled = false;
+        if (!current().auto) b.auto = false;
+        if (b.arena && !current().arena?.enabled) b.arena.enabled = false;
       }
       state[b.mode] = b;
       archive(b, frame || undefined);
@@ -375,10 +383,13 @@ async function act(req: IncomingMessage) {
       };
     });
   }
-  if (c.type === "pause" || (c.type === "auto" && !c.enabled)) {
+  if (
+    c.type === "pause" ||
+    ((c.type === "auto" || c.type === "arena") && !c.enabled)
+  ) {
     stopped++;
-    origin.auto = false;
-    if (c.type === "pause" && origin.arena) origin.arena.enabled = false;
+    if (c.type !== "arena") origin.auto = false;
+    if (c.type !== "auto" && origin.arena) origin.arena.enabled = false;
     publish();
   }
   if (c.type === "select") {
@@ -403,7 +414,10 @@ async function act(req: IncomingMessage) {
     switch (c.type) {
       case "pause":
         b.auto = false;
-        if (b.arena) b.arena.enabled = false;
+        if (b.arena) {
+          b.arena.enabled = false;
+          for (const bot of b.arena.bots) delete bot.pending;
+        }
         note(b, "Info", "All paper automation paused");
         break;
       case "arena":
@@ -507,7 +521,24 @@ const server = createServer(async (req, res) => {
       );
   }
 });
-server.listen(port, "127.0.0.1", () => {
+server.listen(port, "127.0.0.1", async () => {
+  try {
+    await resume(state);
+  } catch {
+    console.error(
+      "Could not persist startup recovery. Check disk space and storage.",
+    );
+    process.exit(1);
+  }
   console.log("Orbit • http://127.0.0.1:" + port);
-  setInterval(schedule, 500);
+  const timer = setInterval(schedule, 500);
+  const shutdown = async () => {
+    clearInterval(timer);
+    stopped++;
+    server.close();
+    await io;
+    process.exit(0);
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 });
